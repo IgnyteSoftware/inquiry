@@ -36,6 +36,14 @@ public interface IInquiry
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     int MaxBatchSize => InquiryOptions.DefaultMaxBatchSize;
 
+    /// <summary>
+    /// Gets the clock that generated stores read for <c>[InquiryCreatedAt]</c> and
+    /// <c>[InquiryModifiedAt]</c> stamps. Defaults to <see cref="System.TimeProvider.System"/> so existing
+    /// <see cref="IInquiry"/> implementations stay source-compatible; <see cref="DefaultInquiry"/> returns
+    /// the <see cref="System.TimeProvider"/> registered in its service scope, when there is one.
+    /// </summary>
+    TimeProvider TimeProvider => TimeProvider.System;
+
     // ---- Ad-hoc command overloads (DI-resolved class materializer) --------------------
 
     /// <summary>Executes a SQL query and streams mapped entities.</summary>

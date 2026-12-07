@@ -64,7 +64,8 @@ public sealed partial class InquiryGeneratorTests
         Assert.Contains(
             "_sqlUpdateWhere_SetStatusAsync = \"UPDATE [Member] SET [Status] = @Status, [TStamp] = @TStamp, [LastUpdatedBy] = @LastUpdatedBy WHERE [Id] = @Id\";",
             text);
-        Assert.Contains("= global::System.DateTime.UtcNow;", text);
+        Assert.Contains("Now: Inquiry.TimeProvider.GetUtcNow())", text);
+        Assert.Contains("= _args.Now.UtcDateTime;", text);
         Assert.Contains("= global::Inquiry.InquiryAuditContext.CurrentUser;", text);
         Assert.Contains("ParameterName = \"@TStamp\";", text);
         Assert.Contains("ParameterName = \"@LastUpdatedBy\";", text);

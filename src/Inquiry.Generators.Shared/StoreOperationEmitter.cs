@@ -117,7 +117,7 @@ internal static class StoreOperationEmitter
             case StoreOperation.Insert:
                 AppendHeader(source, method, parameters, isAsync: false);
                 EmitSequentialGuidAssignment(source, entity, firstParameter, indent: "        ", sqlBuilder);
-                EmitAuditAssignments(source, entity, firstParameter, isInsert: true, indent: "        ");
+                EmitAuditAssignments(source, entity, firstParameter, isInsert: true, indent: "        ", EmitAuditClock(source, method, entity, isInsert: true));
                 if (method.ReturnsEntity)
                 {
                     EmitFastQuerySingleFromEntity(source, sqlBuilder, "_sqlInsertReturning", entity, firstParameter, entityType, structMat, cancellation, indent: "        ", includeKey: false, isAwait: false);
@@ -131,7 +131,7 @@ internal static class StoreOperationEmitter
 
             case StoreOperation.Update:
                 AppendHeader(source, method, parameters, isAsync: true);
-                EmitModifiedAuditAssignment(source, entity, firstParameter, indent: "        ");
+                EmitModifiedAuditAssignment(source, entity, firstParameter, indent: "        ", EmitAuditClock(source, method, entity, isInsert: false));
                 if (entity.ConcurrencyToken is { RotateConcurrencyToken: true })
                 {
                     EmitRotatingUpdate(source, sqlBuilder, method, entity, firstParameter, entityType, structMat, cancellation, writeFilterBinder);
@@ -154,7 +154,7 @@ internal static class StoreOperationEmitter
                 EmitSequentialGuidAssignment(source, entity, firstParameter, indent: "        ", sqlBuilder);
                 // CreatedAt only lands via the insert branch (the conflict-branch SET excludes it),
                 // so the unset-stamp is correct for both outcomes; ModifiedAt is set on both.
-                EmitAuditAssignments(source, entity, firstParameter, isInsert: true, indent: "        ");
+                EmitAuditAssignments(source, entity, firstParameter, isInsert: true, indent: "        ", EmitAuditClock(source, method, entity, isInsert: true));
                 if (method.UpsertMatchOn.Count > 0)
                 {
                     // The match columns find the row, so a null key needs no insert-only path. A key the
@@ -431,7 +431,7 @@ internal static class StoreOperationEmitter
                     // The cached descriptor owns provider SQL and binding while the runtime streams bounded,
                     // atomic chunks from the original enumerable.
                     var itemsExpression = NonNullBatchItemsExpression(method.Parameters[0]);
-                    var batchDescriptor = BuildBatchDescriptorFieldName(method);
+                    var batchDescriptor = BatchDescriptorReference(method, entity, isInsert: true);
                     if (method.Operation == StoreOperation.BulkInsert)
                     {
                         AppendHeader(source, method, parameters, isAsync: true);
@@ -454,7 +454,7 @@ internal static class StoreOperationEmitter
                 {
                     // The runtime selects the descriptor's fixed-row, array-bound, or eligible set-based path.
                     var itemsExpression = NonNullBatchItemsExpression(method.Parameters[0]);
-                    var batchDescriptor = BuildBatchDescriptorFieldName(method);
+                    var batchDescriptor = BatchDescriptorReference(method, entity, isInsert: false);
                     AppendHeader(source, method, parameters, isAsync: false);
                     source.AppendLine($"        return Inquiry.ExecuteBatchAsync({batchDescriptor}, {itemsExpression}, {cancellation});");
                     source.AppendLine("    }");
@@ -1441,7 +1441,10 @@ internal static class StoreOperationEmitter
         string? rowType = null,
         string? rowMaterializer = null)
     {
-        var state = new GeneratedCommandState(method.Parameters, includeMaxParameters: plan.Bindings.Any(binding => binding.IsCollection));
+        var state = new GeneratedCommandState(
+            method.Parameters,
+            includeMaxParameters: plan.Bindings.Any(binding => binding.IsCollection),
+            includeNow: plan.StampBindings.Any(static stamp => stamp.Column.IsModifiedAt));
         source.AppendLine($"        var _cmd = new global::Inquiry.Commands.InquiryGeneratedCommand<{state.Type}>(");
         source.AppendLine($"            {sqlField},");
         source.AppendLine($"            {state.Value},");
@@ -1480,7 +1483,7 @@ internal static class StoreOperationEmitter
         {
             // A timestamp stamp is never null. A user stamp is null when no ambient user is set.
             var stampNullable = stamp.Column.IsModifiedBy && stamp.Column.Type.IsNullable;
-            source.AppendLine($"                var _s{pi} = {AuditStampValue(stamp.Column)};");
+            source.AppendLine($"                var _s{pi} = {AuditStampValue(stamp.Column, state.NowReference)};");
             source.AppendLine($"                var _p{pi} = _c.CreateParameter();");
             source.AppendLine($"                _p{pi}.ParameterName = \"{GeneratorHelpers.Escape(sqlBuilder.RuntimeParameterName(stamp.SqlParameterName))}\";");
             AppendColumnParameterMetadata(source, stamp.Column, sqlBuilder, $"_p{pi}", "                ", predicate: false);
@@ -2090,18 +2093,18 @@ internal static class StoreOperationEmitter
         EntityData entity,
         SqlBuilder sqlBuilder)
     {
-        var entityType = entity.FullyQualifiedName;
         var insertable = SelectMutationColumns(entity, includeKey: false);
-        var prefix = BuildBatchDescriptorFieldName(method);
+        var declaration = BatchDescriptorDeclaration(method, entity, isInsert: true);
+        var binder = BatchBinderModifier(entity, isInsert: true);
 
         if (insertable.Length == 0)
         {
-            source.AppendLine($"    private static readonly global::Inquiry.Commands.InquiryBatchCommand<{entityType}> {prefix} = new(");
+            source.AppendLine(declaration);
             source.AppendLine("        _sqlInsert,");
-            source.AppendLine("        static (_, _it) =>");
+            source.AppendLine($"        {binder}(_, _it) =>");
             source.AppendLine("        {");
             EmitSequentialGuidAssignment(source, entity, "_it", indent: "            ", sqlBuilder);
-            EmitAuditAssignments(source, entity, "_it", isInsert: true, indent: "            ");
+            EmitAuditAssignments(source, entity, "_it", isInsert: true, indent: "            ", "_now");
             if (sqlBuilder.BatchInsertStrategy == BatchInsertStrategy.Row)
             {
                 source.AppendLine("        },");
@@ -2126,10 +2129,10 @@ internal static class StoreOperationEmitter
 
         if (sqlBuilder.UsesArrayBindingForBatchMutations)
         {
-            source.AppendLine($"    private static readonly global::Inquiry.Commands.InquiryBatchCommand<{entityType}> {prefix} = new(");
+            source.AppendLine(declaration);
             source.AppendLine("        _sqlInsert,");
             EmitInsertRowBinder(source, entity, insertable, sqlBuilder, closingSuffix: ",");
-            source.AppendLine("        bindChunk: static (_cmd, _items) =>");
+            source.AppendLine($"        bindChunk: {binder}(_cmd, _items) =>");
             source.AppendLine("        {");
             EmitEntityArrayChunkBinder(source, entity, insertable, sqlBuilder, isInsert: true, indent: "            ");
             source.AppendLine("        });");
@@ -2139,7 +2142,7 @@ internal static class StoreOperationEmitter
 
         if (sqlBuilder.BatchInsertStrategy == BatchInsertStrategy.Row)
         {
-            source.AppendLine($"    private static readonly global::Inquiry.Commands.InquiryBatchCommand<{entityType}> {prefix} = new(");
+            source.AppendLine(declaration);
             source.AppendLine("        _sqlInsert,");
             EmitInsertRowBinder(source, entity, insertable, sqlBuilder, closingSuffix: ",");
             source.AppendLine("        global::System.Data.CommandType.Text,");
@@ -2149,7 +2152,7 @@ internal static class StoreOperationEmitter
             return;
         }
 
-        source.AppendLine($"    private static readonly global::Inquiry.Commands.InquiryBatchCommand<{entityType}> {prefix} = new(");
+        source.AppendLine(declaration);
         if (sqlBuilder.BatchInsertStrategy == BatchInsertStrategy.Adaptive)
         {
             source.AppendLine("        _sqlInsert,");
@@ -2177,13 +2180,13 @@ internal static class StoreOperationEmitter
         }
         source.AppendLine("            return _sql.ToString();");
         source.AppendLine("        },");
-        source.AppendLine("        static (_cmd, _items) =>");
+        source.AppendLine($"        {binder}(_cmd, _items) =>");
         source.AppendLine("        {");
         source.AppendLine("            for (var _r = 0; _r < _items.Count; _r++)");
         source.AppendLine("            {");
         source.AppendLine("                var _it = _items[_r];");
         EmitSequentialGuidAssignment(source, entity, "_it", indent: "                ", sqlBuilder);
-        EmitAuditAssignments(source, entity, "_it", isInsert: true, indent: "                ");
+        EmitAuditAssignments(source, entity, "_it", isInsert: true, indent: "                ", "_now");
         for (var i = 0; i < insertable.Length; i++)
         {
             var column = insertable[i];
@@ -2222,10 +2225,10 @@ internal static class StoreOperationEmitter
         SqlBuilder sqlBuilder,
         string closingSuffix)
     {
-        source.AppendLine("        static (_t, _it) =>");
+        source.AppendLine($"        {BatchBinderModifier(entity, isInsert: true)}(_t, _it) =>");
         source.AppendLine("        {");
         EmitSequentialGuidAssignment(source, entity, "_it", indent: "            ", sqlBuilder);
-        EmitAuditAssignments(source, entity, "_it", isInsert: true, indent: "            ");
+        EmitAuditAssignments(source, entity, "_it", isInsert: true, indent: "            ", "_now");
         EmitTargetRowParameters(source, columns, sqlBuilder, "_it", indent: "            ");
         source.AppendLine("        }" + closingSuffix);
     }
@@ -2272,7 +2275,7 @@ internal static class StoreOperationEmitter
         {
             EmitSequentialGuidAssignment(source, entity, "_it", indent + "    ", sqlBuilder);
         }
-        EmitAuditAssignments(source, entity, "_it", isInsert, indent + "    ");
+        EmitAuditAssignments(source, entity, "_it", isInsert, indent + "    ", "_now");
         for (var i = 0; i < columns.Length; i++)
         {
             var column = columns[i];
@@ -2319,18 +2322,17 @@ internal static class StoreOperationEmitter
         // Parameterized enforced filters cost one bound parameter PER COMMAND (not per item), which the
         // chunk-size budget has to leave room for. Constant-mode terms are literals and cost nothing.
         var writeFilterParameters = ActiveParameterizedFilters(entity, method, GlobalFilterSite.Write).Count;
-        var entityType = entity.FullyQualifiedName;
         var updateColumns = SelectMutationColumns(entity, includeKey: true, forUpdate: true);
         var setColumns = updateColumns.Where(static column => !column.IsKey).ToArray();
         var useSetBasedChunk = sqlBuilder.SupportsSetBasedBatchUpdate &&
             setColumns.Length > 0 &&
             entity.Keys.AsImmutableArray().All(IsSafeSetBasedUpdateKey);
-        var prefix = BuildBatchDescriptorFieldName(method);
-        source.AppendLine($"    private static readonly global::Inquiry.Commands.InquiryBatchCommand<{entityType}> {prefix} = new(");
+        var binder = BatchBinderModifier(entity, isInsert: false);
+        source.AppendLine(BatchDescriptorDeclaration(method, entity, isInsert: false));
         source.AppendLine("        _sqlUpdate,");
-        source.AppendLine("        static (_t, _it) =>");
+        source.AppendLine($"        {binder}(_t, _it) =>");
         source.AppendLine("        {");
-        EmitAuditAssignments(source, entity, "_it", isInsert: false, indent: "            ");
+        EmitAuditAssignments(source, entity, "_it", isInsert: false, indent: "            ", "_now");
         for (var i = 0; i < updateColumns.Length; i++)
         {
             var column = updateColumns[i];
@@ -2349,7 +2351,7 @@ internal static class StoreOperationEmitter
         if (sqlBuilder.UsesArrayBindingForBatchMutations)
         {
             source.AppendLine("        },");
-            source.AppendLine("        bindChunk: static (_cmd, _items) =>");
+            source.AppendLine($"        bindChunk: {binder}(_cmd, _items) =>");
             source.AppendLine("        {");
             EmitEntityArrayChunkBinder(source, entity, updateColumns, sqlBuilder, isInsert: false, indent: "            ");
             if (writeFilterBinder is not null)
@@ -2413,12 +2415,12 @@ internal static class StoreOperationEmitter
         source.AppendLine("            }");
         source.AppendLine($"            return _sql.Append(\"{GeneratorHelpers.Escape(footer)}\").ToString();");
         source.AppendLine("        },");
-        source.AppendLine("        static (_cmd, _items) =>");
+        source.AppendLine($"        {BatchBinderModifier(entity, isInsert: false)}(_cmd, _items) =>");
         source.AppendLine("        {");
         source.AppendLine("            for (var _r = 0; _r < _items.Count; _r++)");
         source.AppendLine("            {");
         source.AppendLine("                var _it = _items[_r];");
-        EmitAuditAssignments(source, entity, "_it", isInsert: false, indent: "                ");
+        EmitAuditAssignments(source, entity, "_it", isInsert: false, indent: "                ", "_now");
         for (var i = 0; i < updateColumns.Length; i++)
         {
             var column = updateColumns[i];
@@ -3698,14 +3700,16 @@ internal static class StoreOperationEmitter
         AppendHeader(source, method, parameters, isAsync: false);
         if (hasStamps)
         {
-            source.AppendLine($"        return Inquiry.BulkInsertAsync({definitionField}, _Stamped({itemsExpression}), {optionsExpression}, {cancellation});");
+            // The clock is read here, not in the iterator, so every row gets the same instant.
+            var stampsTime = StampsTime(entity, isInsert: true);
+            source.AppendLine($"        return Inquiry.BulkInsertAsync({definitionField}, _Stamped({itemsExpression}{(stampsTime ? ", Inquiry.TimeProvider.GetUtcNow()" : string.Empty)}), {optionsExpression}, {cancellation});");
             source.AppendLine();
-            source.AppendLine($"        static global::System.Collections.Generic.IEnumerable<{entityType}> _Stamped(global::System.Collections.Generic.IEnumerable<{entityType}> _source)");
+            source.AppendLine($"        static global::System.Collections.Generic.IEnumerable<{entityType}> _Stamped(global::System.Collections.Generic.IEnumerable<{entityType}> _source{(stampsTime ? ", global::System.DateTimeOffset _now" : string.Empty)})");
             source.AppendLine("        {");
             source.AppendLine("            foreach (var _e in _source)");
             source.AppendLine("            {");
             EmitSequentialGuidAssignment(source, entity, "_e", indent: "                ", sqlBuilder);
-            EmitAuditAssignments(source, entity, "_e", isInsert: true, indent: "                ");
+            EmitAuditAssignments(source, entity, "_e", isInsert: true, indent: "                ", "_now");
             source.AppendLine("                yield return _e;");
             source.AppendLine("            }");
             source.AppendLine("        }");
@@ -3718,8 +3722,12 @@ internal static class StoreOperationEmitter
         source.AppendLine("    }");
     }
 
-    /// <summary>The stamp value for an auditing column: <c>UtcNow</c> for a timestamp, the ambient user otherwise.</summary>
-    private static string AuditStampValue(ColumnData column)
+    /// <summary>
+    /// The stamp value for an auditing column: the operation's instant for a timestamp, the ambient user
+    /// otherwise. <paramref name="now"/> names the <c>DateTimeOffset</c> that the operation read once
+    /// from <c>Inquiry.TimeProvider</c>.
+    /// </summary>
+    private static string AuditStampValue(ColumnData column, string now)
     {
         if (column.IsCreatedBy || column.IsModifiedBy)
         {
@@ -3731,9 +3739,43 @@ internal static class StoreOperationEmitter
         }
 
         return column.Type.NonNullableDisplayName == "global::System.DateTimeOffset"
-            ? "global::System.DateTimeOffset.UtcNow"
-            : "global::System.DateTime.UtcNow";
+            ? now
+            : now + ".UtcDateTime";
     }
+
+    /// <summary>Whether an insert or update of <paramref name="entity"/> stamps a timestamp column.</summary>
+    private static bool StampsTime(EntityData entity, bool isInsert)
+        => entity.Columns.AsImmutableArray().Any(column => column.IsModifiedAt || (isInsert && column.IsCreatedAt));
+
+    /// <summary>
+    /// Emits the local that holds the instant of a single-entity operation, and returns its name.
+    /// All stamps of the operation read this local, so they are equal.
+    /// </summary>
+    private static string EmitAuditClock(StringBuilder source, StoreMethodData method, EntityData entity, bool isInsert)
+    {
+        var now = LocalName(method, "_now");
+        if (StampsTime(entity, isInsert))
+        {
+            source.AppendLine($"        var {now} = Inquiry.TimeProvider.GetUtcNow();");
+        }
+
+        return now;
+    }
+
+    // A batch descriptor that stamps time is built for each call, with the call's instant as "_now".
+    // Its binders capture "_now", so they are not static. Other descriptors stay cached fields.
+    private static string BatchDescriptorDeclaration(StoreMethodData method, EntityData entity, bool isInsert)
+        => StampsTime(entity, isInsert)
+            ? $"    private static global::Inquiry.Commands.InquiryBatchCommand<{entity.FullyQualifiedName}> {BuildBatchDescriptorFieldName(method)}(global::System.DateTimeOffset _now) => new("
+            : $"    private static readonly global::Inquiry.Commands.InquiryBatchCommand<{entity.FullyQualifiedName}> {BuildBatchDescriptorFieldName(method)} = new(";
+
+    private static string BatchBinderModifier(EntityData entity, bool isInsert)
+        => StampsTime(entity, isInsert) ? string.Empty : "static ";
+
+    private static string BatchDescriptorReference(StoreMethodData method, EntityData entity, bool isInsert)
+        => StampsTime(entity, isInsert)
+            ? BuildBatchDescriptorFieldName(method) + "(Inquiry.TimeProvider.GetUtcNow())"
+            : BuildBatchDescriptorFieldName(method);
 
     /// <summary>The "unset" check for a created-* auditing column: null/empty for a string, default/null for a timestamp.</summary>
     private static string AuditUnsetCheck(ColumnData column, string access)
@@ -3757,7 +3799,7 @@ internal static class StoreOperationEmitter
     /// <see cref="EmitModifiedAuditAssignment"/>). The stamps mutate the caller's entity, so the
     /// written values are observable after the call.
     /// </summary>
-    private static void EmitAuditAssignments(StringBuilder source, EntityData entity, string parameter, bool isInsert, string indent)
+    private static void EmitAuditAssignments(StringBuilder source, EntityData entity, string parameter, bool isInsert, string indent, string now)
     {
         foreach (var column in entity.Columns.AsImmutableArray())
         {
@@ -3766,21 +3808,21 @@ internal static class StoreOperationEmitter
             {
                 source.AppendLine($"{indent}if ({AuditUnsetCheck(column, access)})");
                 source.AppendLine($"{indent}{{");
-                source.AppendLine($"{indent}    {access} = {AuditStampValue(column)};");
+                source.AppendLine($"{indent}    {access} = {AuditStampValue(column, now)};");
                 source.AppendLine($"{indent}}}");
                 source.AppendLine();
             }
             else if (IsModifiedAudit(column))
             {
-                source.AppendLine($"{indent}{access} = {AuditStampValue(column)};");
+                source.AppendLine($"{indent}{access} = {AuditStampValue(column, now)};");
                 source.AppendLine();
             }
         }
     }
 
     /// <summary>Update-path stamp: modified-* auditing columns only (created-* are immutable).</summary>
-    private static void EmitModifiedAuditAssignment(StringBuilder source, EntityData entity, string parameter, string indent)
-        => EmitAuditAssignments(source, entity, parameter, isInsert: false, indent);
+    private static void EmitModifiedAuditAssignment(StringBuilder source, EntityData entity, string parameter, string indent, string now)
+        => EmitAuditAssignments(source, entity, parameter, isInsert: false, indent, now);
 
     private static string GetParameterDeclaration(EquatableArray<ParameterData> parameters, bool enumeratorCancellation = false)
     {
@@ -3870,20 +3912,23 @@ internal static class StoreOperationEmitter
     {
         private readonly int _count;
         private readonly bool _includeMaxParameters;
+        private readonly bool _includeNow;
 
-        public GeneratedCommandState(EquatableArray<ParameterData> parameters, bool includeMaxParameters = false)
+        public GeneratedCommandState(EquatableArray<ParameterData> parameters, bool includeMaxParameters = false, bool includeNow = false)
         {
             _includeMaxParameters = includeMaxParameters;
+            _includeNow = includeNow;
             _count = parameters.Count > 0 && parameters[parameters.Count - 1].IsCancellationToken
                 ? parameters.Count - 1
                 : parameters.Count;
 
             if (_count == 0 && !includeMaxParameters)
             {
-                Type = "byte";
-                Value = "default";
+                // The instant alone is the whole state, because a tuple needs two elements.
+                Type = includeNow ? "global::System.DateTimeOffset" : "byte";
+                Value = includeNow ? "Inquiry.TimeProvider.GetUtcNow()" : "default";
             }
-            else if (_count == 1 && !includeMaxParameters)
+            else if (_count == 1 && !includeMaxParameters && !includeNow)
             {
                 Type = parameters[0].TypeDisplay;
                 Value = parameters[0].Identifier;
@@ -3897,6 +3942,11 @@ internal static class StoreOperationEmitter
                     types.Add("int MaxParameters");
                     values.Add("MaxParameters: Inquiry.MaxParametersPerCommand");
                 }
+                if (includeNow)
+                {
+                    types.Add("global::System.DateTimeOffset Now");
+                    values.Add("Now: Inquiry.TimeProvider.GetUtcNow()");
+                }
                 Type = "(" + string.Join(", ", types) + ")";
                 Value = "(" + string.Join(", ", values) + ")";
             }
@@ -3907,9 +3957,12 @@ internal static class StoreOperationEmitter
         public string Value { get; }
 
         public string Reference(int parameterIndex)
-            => _count == 1 && !_includeMaxParameters
+            => _count == 1 && !_includeMaxParameters && !_includeNow
                 ? "_args"
                 : "_args.Arg" + parameterIndex.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+        /// <summary>The instant of the operation. It is valid only when the state includes it.</summary>
+        public string NowReference => _count == 0 && !_includeMaxParameters ? "_args" : "_args.Now";
 
         public const string MaxParametersReference = "_args.MaxParameters";
     }
