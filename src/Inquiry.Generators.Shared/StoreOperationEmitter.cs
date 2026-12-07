@@ -1553,8 +1553,9 @@ internal static class StoreOperationEmitter
                 source.AppendLine($"        var {values} = new global::System.Collections.Generic.List<{method.ScalarResultType}>({rows}.Count);");
                 source.AppendLine($"        for (var {index} = 0; {index} < {rows}.Count; {index}++)");
                 source.AppendLine("        {");
-                // StrongBox<T>.Value is [MaybeNull]. The read gives it the column's own nullability.
-                source.AppendLine($"            {values}.Add({rows}[{index}].Value!);");
+                // StrongBox<T>.Value is [MaybeNull], which warns for a column that is not nullable.
+                // A nullable column keeps its warning when the method returns a non-nullable list.
+                source.AppendLine($"            {values}.Add({rows}[{index}].Value{(setColumns[0].Type.IsNullable ? string.Empty : "!")});");
                 source.AppendLine("        }");
                 source.AppendLine($"        return {values};");
                 break;
