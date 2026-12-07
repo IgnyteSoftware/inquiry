@@ -145,7 +145,8 @@ is build error `INQ123`.
 
 Only SQL Server has separate `datetime` and `datetime2` parameter types. On the other providers
 `DbType.DateTime` and `DbType.DateTime2` bind the same type, the one a `DateTime` parameter binds
-without the setting.
+without the setting. A provider can also bind several `DbType` values as one type, and SQLite
+does not use the value.
 
 ## Return types
 
