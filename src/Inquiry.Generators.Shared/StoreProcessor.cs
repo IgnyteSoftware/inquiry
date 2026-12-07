@@ -802,6 +802,11 @@ internal static class StoreProcessor
             {
                 return $"parameter '{parameter.Name}' has type '{parameter.TypeDisplay}', which is not a scalar type Inquiry can bind. Collections and other complex types are not supported; use IInquiry for dynamic SQL.";
             }
+
+            if (parameter.DeclaredDbType is { } declaredDbType && !DbTypeMapper.CanBindAs(parameter.ValueType!, declaredDbType))
+            {
+                return $"parameter '{parameter.Name}' has type '{parameter.TypeDisplay}', which cannot bind as DbType.{declaredDbType}. Remove DbType, or set one that the parameter type converts to.";
+            }
         }
 
         return null;
@@ -1023,6 +1028,9 @@ internal static class StoreProcessor
 
         var isUnicode = paramAttr is null
             || GeneratorHelpers.GetNamedBool(paramAttr, "IsUnicode", defaultValue: true);
+        var declaredDbType = paramAttr is not null && GeneratorHelpers.GetNamedInt(paramAttr, "DbType") is { } dbTypeValue
+            ? ((System.Data.DbType)dbTypeValue).ToString()
+            : null;
 
         var typeData = TypeData.Create(parameter.Type, parameter.NullableAnnotation);
         var dbType = DbTypeMapper.TryGetDbTypeExpression(typeData, isUnicode);
@@ -1047,6 +1055,7 @@ internal static class StoreProcessor
             IsBinaryType = typeData.IsByteArray,
             DeclaredLength = (paramAttr is not null ? GeneratorHelpers.GetNamedInt(paramAttr, "Length") : null) ?? 0,
             DeclaredIsUnicode = isUnicode,
+            DeclaredDbType = declaredDbType,
             DeclaredPrecision = (paramAttr is not null ? GeneratorHelpers.GetNamedInt(paramAttr, "Precision") : null) ?? 0,
             IsInputOutput = paramAttr is not null && GeneratorHelpers.GetNamedBool(paramAttr, "IsInputOutput"),
             DeclaredScale = (paramAttr is not null ? GeneratorHelpers.GetNamedInt(paramAttr, "Scale") : null) ?? 0,

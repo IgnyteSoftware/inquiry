@@ -18,7 +18,8 @@ namespace Inquiry.Stores;
 /// This attribute applies to parameters of methods decorated with
 /// <see cref="InquiryStoredProcedureAttribute"/> or <see cref="InquiryQueryAttribute"/>. Those methods
 /// read <c>Length</c>, <c>Precision</c>, <c>Scale</c> and <c>IsUnicode</c>. <c>IsInputOutput</c> and
-/// <c>TvpTypeName</c> apply to stored procedures only. The attribute is ignored on parameters of other
+/// <c>TvpTypeName</c> apply to stored procedures only, and <c>DbType</c> applies to
+/// <see cref="InquiryQueryAttribute"/> methods only. The attribute is ignored on parameters of other
 /// store methods, whose parameter metadata comes from the entity column.
 /// </para>
 /// </remarks>
@@ -40,6 +41,25 @@ public sealed class InquiryParameterAttribute : Attribute
     /// non-string parameters.
     /// </summary>
     public bool IsUnicode { get; set; } = true;
+
+    /// <summary>
+    /// Gets or sets the <see cref="System.Data.DbType"/> that an <see cref="InquiryQueryAttribute"/>
+    /// parameter binds as, in place of the type inferred from the CLR type. Set
+    /// <see cref="System.Data.DbType.DateTime"/> on a <see cref="System.DateTime"/> parameter that is
+    /// compared with a SQL Server <c>datetime</c> column, so the parameter binds as <c>datetime</c>
+    /// and not as the default <c>datetime2</c>. The generator reads this property only when the
+    /// attribute sets it, so the value of an unset property has no meaning.
+    /// </summary>
+    /// <remarks>
+    /// A <see cref="System.DateTime"/> parameter accepts <c>DateTime</c>, <c>DateTime2</c> and
+    /// <c>Date</c>. A <see cref="string"/> parameter accepts <c>String</c>, <c>AnsiString</c>,
+    /// <c>StringFixedLength</c> and <c>AnsiStringFixedLength</c>, and the value takes precedence over
+    /// <see cref="IsUnicode"/>. A <see cref="decimal"/> parameter accepts <c>Decimal</c> and
+    /// <c>Currency</c>. Any other value is build error INQ123. Only SQL Server has separate
+    /// <c>datetime</c> and <c>datetime2</c> parameter types, so on other providers <c>DateTime</c>
+    /// and <c>DateTime2</c> bind the same type.
+    /// </remarks>
+    public System.Data.DbType DbType { get; set; }
 
     /// <summary>
     /// Gets or sets the declared numeric precision for decimal parameters. When set, the

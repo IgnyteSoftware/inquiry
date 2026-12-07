@@ -526,11 +526,13 @@ internal static class StoreOperationEmitter
                 Length = parameter.DeclaredLength,
                 Precision = parameter.DeclaredPrecision,
                 Scale = parameter.DeclaredScale,
-                IsUnicode = parameter.DeclaredIsUnicode,
+                IsUnicode = parameter.DeclaredDbType is { } declared
+                    ? !declared.StartsWith("Ansi", StringComparison.Ordinal)
+                    : parameter.DeclaredIsUnicode,
             };
             source.AppendLine($"                    var _p{i} = _c.CreateParameter();");
             source.AppendLine($"                    _p{i}.ParameterName = \"{GeneratorHelpers.Escape(sqlBuilder.RuntimeParameterName(parameter.Name))}\";");
-            AppendColumnParameterMetadata(source, column, sqlBuilder, $"_p{i}", "                    ", predicate: true);
+            AppendColumnParameterMetadata(source, column, sqlBuilder, $"_p{i}", "                    ", predicate: true, declaredDbType: parameter.DeclaredDbType);
             source.AppendLine($"                    _p{i}.Value = {BuildParameterValueExpression(column, state.Reference(i), sqlBuilder, parameter.IsNullable)};");
             source.AppendLine($"                    _c.Parameters.Add(_p{i});");
         }
@@ -732,9 +734,10 @@ internal static class StoreOperationEmitter
         string paramVar,
         string indent,
         bool predicate,
-        bool usesProviderType = true)
+        bool usesProviderType = true,
+        string? declaredDbType = null)
     {
-        var dbType = ResolveDbType(column, sqlBuilder);
+        var dbType = declaredDbType is null ? ResolveDbType(column, sqlBuilder) : sqlBuilder.MapDeclaredDbTypeExpression(declaredDbType);
         if (dbType is not null)
         {
             source.AppendLine($"{indent}{paramVar}.DbType = {dbType};");

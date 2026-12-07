@@ -49,6 +49,27 @@ internal static class DbTypeMapper
         return Map(special, isUnicode);
     }
 
+    /// <summary>
+    /// Whether a parameter of <paramref name="type"/> can bind as the <c>System.Data.DbType</c> member
+    /// <paramref name="dbTypeName"/>: the type's own mapping, or another member of its family.
+    /// </summary>
+    public static bool CanBindAs(TypeData type, string dbTypeName)
+    {
+        if (TryGetDbTypeExpression(type) == "global::System.Data.DbType." + dbTypeName)
+        {
+            return true;
+        }
+
+        return !type.IsEnum && type.SpecialType switch
+        {
+            SpecialType.System_DateTime => dbTypeName is "DateTime" or "DateTime2" or "Date",
+            SpecialType.System_String => dbTypeName is "String" or "AnsiString" or "StringFixedLength" or "AnsiStringFixedLength",
+            SpecialType.System_Char => dbTypeName is "AnsiStringFixedLength",
+            SpecialType.System_Decimal => dbTypeName is "Currency",
+            _ => false,
+        };
+    }
+
     /// <summary>DbType expression for a converter's provider <see cref="SpecialType"/>, or null.</summary>
     public static string? TryGetDbTypeForSpecialType(SpecialType specialType, bool isUnicode = true) => Map(specialType, isUnicode);
 

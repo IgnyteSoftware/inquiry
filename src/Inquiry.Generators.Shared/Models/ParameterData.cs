@@ -75,6 +75,9 @@ internal sealed record ParameterData(
     /// <summary>Whether the parameter is Unicode from <c>[InquiryParameter(IsUnicode = …)]</c>. Default true.</summary>
     public bool DeclaredIsUnicode { get; init; } = true;
 
+    /// <summary>The <c>System.Data.DbType</c> member name from <c>[InquiryParameter(DbType = …)]</c>, or null when unset.</summary>
+    public string? DeclaredDbType { get; init; }
+
     /// <summary>Declared precision from <c>[InquiryParameter(Precision = …)]</c>, or 0.</summary>
     public int DeclaredPrecision { get; init; }
 

@@ -239,6 +239,72 @@ public sealed partial class InquiryGeneratorTests
         Assert.Contains(expected, diagnostic.GetMessage(CultureInfo.InvariantCulture));
     }
 
+    [Theory]
+    [InlineData("SqlServer", "DateTime", "DateTime")]
+    [InlineData("SqlServer", "DateTime2", "DateTime2")]
+    [InlineData("SqlServer", "Date", "Date")]
+    [InlineData("PostgreSql", "DateTime", "DateTime2")]
+    [InlineData("MySql", "DateTime", "DateTime2")]
+    [InlineData("Sqlite", "DateTime", "DateTime2")]
+    [InlineData("Oracle", "DateTime", "DateTime")]
+    [InlineData("Oracle", "DateTime2", "DateTime")]
+    public void Query_ParameterDbTypeSetsTheBoundType(string dialect, string declared, string expected)
+    {
+        var source = QueryHeader + $$"""
+                [InquiryQuery("SELECT COUNT(*) FROM Activity WHERE CheckIn >= @startUtc AND CheckIn < @endUtc")]
+                public partial Task<long> CountAsync([InquiryParameter(DbType = System.Data.DbType.{{declared}})] DateTime startUtc, DateTime endUtc, CancellationToken cancellationToken = default);
+            }
+            """;
+
+        var result = RunGenerator(source, dialect: dialect);
+        AssertNoErrors(result);
+        var text = GetActivityStore(result);
+
+        Assert.Contains($"_p0.DbType = global::System.Data.DbType.{expected};", text);
+        // A parameter without the setting keeps the dialect's default type.
+        Assert.Contains($"_p1.DbType = global::System.Data.DbType.{(dialect == "Oracle" ? "DateTime" : "DateTime2")};", text);
+    }
+
+    [Fact]
+    public void Query_StringParameterDbTypeAlsoSetsTheSizeLimit()
+    {
+        var source = QueryHeader + """
+                [InquiryQuery("SELECT COUNT(*) FROM Activity WHERE Code = @code AND Fee = @fee")]
+                public partial Task<long> CountAsync(
+                    [InquiryParameter(DbType = System.Data.DbType.AnsiStringFixedLength, Length = 6000)] string code,
+                    [InquiryParameter(DbType = System.Data.DbType.Currency)] decimal fee,
+                    CancellationToken cancellationToken = default);
+            }
+            """;
+
+        var result = RunGenerator(source, dialect: "SqlServer");
+        AssertNoErrors(result);
+        var text = GetActivityStore(result);
+
+        Assert.Contains("_p0.DbType = global::System.Data.DbType.AnsiStringFixedLength;", text);
+        Assert.Contains("_p0.Size = 6000;", text);
+        Assert.Contains("_p1.DbType = global::System.Data.DbType.Currency;", text);
+    }
+
+    [Theory]
+    [InlineData("[InquiryParameter(DbType = System.Data.DbType.DateTime)] int value", "cannot bind as DbType.DateTime")]
+    [InlineData("[InquiryParameter(DbType = System.Data.DbType.String)] DateTime value", "cannot bind as DbType.String")]
+    [InlineData("[InquiryParameter(DbType = System.Data.DbType.DateTime)] DateTimeOffset value", "cannot bind as DbType.DateTime")]
+    [InlineData("[InquiryParameter(DbType = System.Data.DbType.Int64)] DayOfWeek value", "cannot bind as DbType.Int64")]
+    [InlineData("[InquiryParameter(DbType = (System.Data.DbType)999)] DateTime value", "cannot bind as DbType.999")]
+    public void Query_IncompatibleParameterDbTypeReportsINQ123(string parameter, string expected)
+    {
+        var source = QueryHeader + $$"""
+                [InquiryQuery("SELECT COUNT(*) FROM Activity WHERE Value = @value")]
+                public partial Task<long> CountAsync({{parameter}}, CancellationToken cancellationToken = default);
+            }
+            """;
+
+        var result = RunGenerator(source);
+        var diagnostic = Assert.Single(QueryDiagnostics(result));
+        Assert.Contains(expected, diagnostic.GetMessage(CultureInfo.InvariantCulture));
+    }
+
     [Fact]
     public void Query_ScalarWithRowResultReportsINQ123()
     {

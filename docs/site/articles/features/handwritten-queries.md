@@ -88,7 +88,8 @@ method, replace each placeholder with `@name` and declare a parameter of that na
   identifier quote is not a parameter either, so an Oracle `table@link` or `"Order Details"@link`
   stays as written. A `:` starts a parameter even right after a word, as in SQLite `SELECT:id`.
 - Parameters are scalar values: numbers, strings, `bool`, `Guid`, dates and times, `byte[]` and enums.
-  `[InquiryParameter(Length = …, Precision = …, Scale = …, IsUnicode = …)]` sets the parameter metadata.
+  `[InquiryParameter(Length = …, Precision = …, Scale = …, IsUnicode = …)]` sets the parameter metadata,
+  and `DbType` sets the [parameter type](#parameter-types-and-datetime-columns).
   Collections are not supported.
 - The trailing `CancellationToken` is required and is not a SQL parameter.
 
@@ -107,6 +108,45 @@ Every dialect also skips `'…'` strings, `"…"` identifiers, `--` comments and
 Because every `@name` must be a method parameter, SQL that declares SQL Server local variables
 (`DECLARE @total int`) or reads MySQL user variables (`@rank`) reports `INQ123`. Run such SQL through
 `IInquiry`.
+
+### Parameter types and `DATETIME` columns
+
+Each parameter binds as the type of its CLR type. A `DateTime` parameter binds as `DbType.DateTime2`,
+which SQL Server sends as `datetime2`. `IInquiry` interpolated SQL sets no type, so SqlClient sends a
+`DateTime` value as `datetime`. A query that moves from `IInquiry` to `[InquiryQuery]` therefore
+changes its parameter type.
+
+That matters when the SQL compares the parameter with a SQL Server `DATETIME` column. SQL Server
+converts the column to `datetime2` for the comparison, which can change the query plan. The
+comparison also uses `datetime2` precision: a `DATETIME` column stores `.003` as 1/300 of a second,
+so an equality test against a `datetime2` value of `.003` finds no row.
+
+Set `DbType` on the parameter to bind it as `datetime`:
+
+```csharp
+[InquiryQuery("SELECT COUNT(*) FROM [Activity] WHERE [CheckInDateTime] >= @startUtc")]
+public partial Task<long> CountSinceAsync(
+    [InquiryParameter(DbType = DbType.DateTime)] DateTime startUtc,
+    CancellationToken cancellationToken = default);
+```
+
+Leave `DbType` unset for `DATETIME2` columns. A `datetime` parameter has a range from 1753 and
+rounds to 1/300 of a second.
+
+`DbType` takes the `System.Data.DbType` values that the parameter type converts to. Any other value
+is build error `INQ123`.
+
+| Parameter type | `DbType` values |
+|---|---|
+| `DateTime` | `DateTime2` (default), `DateTime`, `Date` |
+| `string` | `String` (default), `AnsiString`, `StringFixedLength`, `AnsiStringFixedLength`. The value takes precedence over `IsUnicode`. |
+| `char` | `StringFixedLength` (default), `AnsiStringFixedLength` |
+| `decimal` | `Decimal` (default), `Currency` |
+| Any other type | Only its default |
+
+Only SQL Server has separate `datetime` and `datetime2` parameter types. On the other providers
+`DbType.DateTime` and `DbType.DateTime2` bind the same type, the one a `DateTime` parameter binds
+without the setting.
 
 ## Return types
 

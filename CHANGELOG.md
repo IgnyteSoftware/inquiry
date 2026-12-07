@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `AcquireAppLockAsync` in `Ignyte.Inquiry.SqlServer` has an `IInquiry` overload that takes the application lock on the Inquiry transaction that is active on the current async flow. Code that runs inside a transaction but receives only `IInquiry`, such as a repository called from `ExecuteInTransactionAsync`, no longer needs hand-written `sp_getapplock` SQL. The lock, timeout and `SqlServerAppLockException` outcomes are the same as for the `IInquiryTransaction` overload. With no active transaction it throws `InvalidOperationException` and sends no SQL. The transactions guide shows both forms.
+- `[InquiryParameter(DbType = DbType.DateTime)]` sets the type that an `[InquiryQuery]` parameter binds as. A `DateTime` parameter binds as `datetime2` by default, where `IInquiry` interpolated SQL sends `datetime`. A query moved to `[InquiryQuery]` therefore made SQL Server convert a `DATETIME` column for each comparison, which can change the query plan and the comparison precision. With `DbType.DateTime` the parameter binds as `datetime` again. A `string` parameter also takes `AnsiString`, `StringFixedLength` and `AnsiStringFixedLength`, and a `decimal` parameter takes `Currency`. A `DbType` that the parameter type cannot bind as is build error `INQ123`. Without the setting, generated binding is unchanged. See [parameter types](https://ignytesoftware.github.io/inquiry/articles/features/handwritten-queries.html#parameter-types-and-datetime-columns).
 
 ### Changed
 
