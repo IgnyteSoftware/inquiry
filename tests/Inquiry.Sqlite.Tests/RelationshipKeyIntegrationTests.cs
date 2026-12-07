@@ -99,8 +99,70 @@ public partial class BkNoteStore : InquiryStore<BkNote>
     public partial IAsyncEnumerable<BkNote> AllAsync(CancellationToken cancellationToken = default);
 }
 
+// #486: a value converter on the foreign key only. SQLite stores a Guid as text, so the converted
+// foreign key holds the same text as the native Guid key.
+public sealed class OsGuidAsText : IInquiryValueConverter<Guid, string>
+{
+    public string ToProvider(Guid model) => model.ToString("D").ToUpperInvariant();
+    public Guid FromProvider(string provider) => Guid.Parse(provider);
+}
+
+[InquiryTable("OsDoc")]
+public sealed class OsDoc
+{
+    [InquiryKey] public Guid Id { get; set; }
+
+    [InquiryRelation(nameof(OsNote.DocId))]
+    public List<OsNote> Notes { get; set; } = new();
+}
+
+[InquiryTable("OsNote")]
+public sealed class OsNote
+{
+    [InquiryKey] public int Id { get; set; }
+    [InquiryColumn(Length = 36, Converter = typeof(OsGuidAsText))] public Guid DocId { get; set; }
+}
+
+[InquiryTable("OsShelf")]
+public sealed class OsShelf
+{
+    [InquiryKey] public int Id { get; set; }
+
+    [InquiryManyToMany(typeof(OsShelfDoc), nameof(OsShelfDoc.ShelfId), nameof(OsShelfDoc.DocId))]
+    public List<OsDoc> Docs { get; set; } = new();
+}
+
+[InquiryTable("OsShelfDoc")]
+public sealed class OsShelfDoc
+{
+    [InquiryKey] public int ShelfId { get; set; }
+    [InquiryKey(Length = 36, Converter = typeof(OsGuidAsText))] public Guid DocId { get; set; }
+}
+
+public partial class OsDocStore : InquiryStore<OsDoc>
+{
+    [InquirySelectAllEager]
+    public partial IAsyncEnumerable<OsDoc> AllAsync(CancellationToken cancellationToken = default);
+}
+
+public partial class OsShelfStore : InquiryStore<OsShelf>
+{
+    [InquirySelectAllEager]
+    public partial IAsyncEnumerable<OsShelf> AllAsync(CancellationToken cancellationToken = default);
+}
+
 public sealed class RelationshipKeyIntegrationTests
 {
+    private const string OneSidedConverterDdl =
+        "CREATE TABLE OsDoc (Id TEXT NOT NULL PRIMARY KEY);" +
+        "CREATE TABLE OsNote (Id INTEGER NOT NULL PRIMARY KEY, DocId TEXT NOT NULL);" +
+        "CREATE TABLE OsShelf (Id INTEGER NOT NULL PRIMARY KEY);" +
+        "CREATE TABLE OsShelfDoc (ShelfId INTEGER NOT NULL, DocId TEXT NOT NULL, PRIMARY KEY (ShelfId, DocId));" +
+        "INSERT INTO OsDoc VALUES ('0A0B0C0D-0000-0000-0000-000000000001'), ('0A0B0C0D-0000-0000-0000-000000000002');" +
+        "INSERT INTO OsNote VALUES (1, '0A0B0C0D-0000-0000-0000-000000000001');" +
+        "INSERT INTO OsShelf VALUES (1);" +
+        "INSERT INTO OsShelfDoc VALUES (1, '0A0B0C0D-0000-0000-0000-000000000001');";
+
     private const string RegionDdl =
         "CREATE TABLE RkRegion (region_key INTEGER NOT NULL PRIMARY KEY, Name TEXT NOT NULL);" +
         "CREATE TABLE RkTerritory (territory_key INTEGER NOT NULL PRIMARY KEY, region_id INTEGER NOT NULL, Name TEXT NOT NULL);" +
@@ -174,6 +236,30 @@ public sealed class RelationshipKeyIntegrationTests
 
         Assert.Equal("Linked", notes.Single(static n => n.Id == 1).Doc!.Title);
         Assert.Null(notes.Single(static n => n.Id == 2).Doc);
+    }
+
+    [Fact]
+    public async Task GuidToTextConverterOnTheForeignKeyOnlyLoadsRelatedRows()
+    {
+        await using var harness = await SqliteTestHarness.CreateAsync(OneSidedConverterDdl, "OsKeys");
+        var linkedId = Guid.Parse("0A0B0C0D-0000-0000-0000-000000000001");
+
+        var docs = new List<OsDoc>();
+        await foreach (var doc in harness.GetRequiredService<OsDocStore>().AllAsync())
+        {
+            docs.Add(doc);
+        }
+
+        Assert.Equal(1, Assert.Single(docs.Single(d => d.Id == linkedId).Notes).Id);
+        Assert.Empty(docs.Single(d => d.Id != linkedId).Notes);
+
+        var shelves = new List<OsShelf>();
+        await foreach (var shelf in harness.GetRequiredService<OsShelfStore>().AllAsync())
+        {
+            shelves.Add(shelf);
+        }
+
+        Assert.Equal(linkedId, Assert.Single(Assert.Single(shelves).Docs).Id);
     }
 
     private static string Quote(string identifier) => "\"" + identifier + "\"";

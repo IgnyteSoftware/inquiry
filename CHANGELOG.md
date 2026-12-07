@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Package dependencies are updated: `Microsoft.Data.SqlClient` 8.0.0, `Npgsql` 10.0.4, `Oracle.ManagedDataAccess.Core` 23.26.401, `System.Configuration.ConfigurationManager` 11.0.0, and `System.Security.Cryptography.Pkcs` 10.0.15.
 
+### Fixed
+
+- `INQ104` now checks a relationship whose key columns have a value converter on one side only, in the two cases where the stored values are known to differ. A project that built before can see this new build error. First, a converter that stores an enum as its underlying type, joined to the same enum with no converter: the converter stores other numbers than the enum's own, so the relation compiled and returned no rows. Second, on PostgreSQL, a `uuid` column joined to a text column, such as a `Guid` converted to `string` against a plain `Guid`: the query failed when it ran. To fix either, put the same converter on both key columns, or remove it from both. Other one-sided converters are unchanged, including typed IDs converted to the plain key type on every provider and a `Guid` converted to text on SQLite, SQL Server, MySQL, MariaDB and Oracle. A column with an explicit `SqlType` is not checked.
+
 ## [1.0.0-rc.2] - 2026-11-21
 
 ### Added

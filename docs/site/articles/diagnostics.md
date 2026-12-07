@@ -1310,9 +1310,14 @@ Smallest correction: Remove the option and map the table and columns on the junc
 
 Relationship key columns store values differently. Default: error, enabled.
 
-Trigger: A relation joins a foreign key to a key whose stored representation differs: an enum stored as text against a numeric column, or two different value converters. A converter on one side only is not checked.
+Trigger: A relation joins a foreign key to a key whose stored representation differs: an enum stored as text against a numeric column, or two different value converters. A value converter on one side only is reported in two cases:
 
-Failing shape: A junction property with `[InquiryEnumAsString]` paired with a numeric enum key.
+- The converter stores an enum as its underlying type, and the other column stores the same enum with no converter. The converter exists to store other numbers than the enum's own, so the join matches no rows.
+- On PostgreSQL, one column stores a `uuid` and the other stores text, such as a `Guid` converted to `string` against a plain `Guid`. PostgreSQL cannot compare the two. The other providers accept this shape. A column with an explicit `SqlType` is not checked.
+
+Other one-sided converters are not reported. A typed ID converted to the plain key type, with a plain foreign key of that type, stays valid on every provider.
+
+Failing shape: A junction property with `[InquiryEnumAsString]` paired with a numeric enum key. A `Grade` key with `Converter = typeof(GradeCodes)`, where `GradeCodes` converts `Grade` to `int`, referenced by a plain `Grade` foreign key.
 
 Smallest correction: Map both columns with the same value converter and enum storage. Joining across different converters is not supported. See [eager loading](features/eager-loading.md#relation-validation).
 

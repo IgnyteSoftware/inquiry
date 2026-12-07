@@ -4023,7 +4023,7 @@ internal static class StoreProcessor
                         FindRelationColumn(junction, relation.JunctionParentForeignKeyProperty ?? string.Empty) is not null &&
                         JunctionForeignKeysPairWithChildKeys(junction, childEntity, relation.JunctionChildForeignKeyProperties) &&
                         DescribeJunctionTargetConflict(entity, relation, junction, childEntity) is null &&
-                        FindKeyStorageMismatch(entity, relation, childEntity, junction) is null;
+                        FindKeyStorageMismatch(entity, relation, childEntity, junction, sqlBuilder) is null;
                     if (!junctionOk)
                     {
                         return false;
@@ -4037,7 +4037,7 @@ internal static class StoreProcessor
                     : FindRelationColumn(entity, relation.ForeignKeyProperty) is not null;
 
                 if (!ownerHasFk || childEntity.Keys.Count > 1 ||
-                    FindKeyStorageMismatch(entity, relation, childEntity, junction: null) is not null)
+                    FindKeyStorageMismatch(entity, relation, childEntity, junction: null, sqlBuilder) is not null)
                 {
                     return false;
                 }
@@ -5449,7 +5449,7 @@ internal static class StoreProcessor
     /// supported in 1.0, so two different converters are rejected rather than reconciled.
     /// </remarks>
     internal static RelationKeyPair? FindKeyStorageMismatch(
-        EntityData entity, RelationData relation, EntityData child, EntityData? junction)
+        EntityData entity, RelationData relation, EntityData child, EntityData? junction, SqlBuilder sqlBuilder)
     {
         if (relation.IsManyToMany)
         {
@@ -5460,7 +5460,7 @@ internal static class StoreProcessor
 
             if (entity.Keys.Count == 1 &&
                 FindRelationColumn(junction, relation.JunctionParentForeignKeyProperty ?? string.Empty) is { } parentForeignKey &&
-                !KeyStorageMatches(parentForeignKey, entity.Keys[0]))
+                !KeyStorageMatches(parentForeignKey, entity.Keys[0], sqlBuilder))
             {
                 return new RelationKeyPair(junction, parentForeignKey, entity, entity.Keys[0]);
             }
@@ -5469,7 +5469,7 @@ internal static class StoreProcessor
             for (var i = 0; i < names.Count && i < child.Keys.Count; i++)
             {
                 if (FindRelationColumn(junction, names[i]) is { } childForeignKey &&
-                    !KeyStorageMatches(childForeignKey, child.Keys[i]))
+                    !KeyStorageMatches(childForeignKey, child.Keys[i], sqlBuilder))
                 {
                     return new RelationKeyPair(junction, childForeignKey, child, child.Keys[i]);
                 }
@@ -5482,7 +5482,7 @@ internal static class StoreProcessor
         var keyOwner = relation.IsCollection ? entity : child;
         if (keyOwner.Keys.Count == 1 &&
             FindRelationColumn(foreignKeyOwner, relation.ForeignKeyProperty) is { } foreignKey &&
-            !KeyStorageMatches(foreignKey, keyOwner.Keys[0]))
+            !KeyStorageMatches(foreignKey, keyOwner.Keys[0], sqlBuilder))
         {
             return new RelationKeyPair(foreignKeyOwner, foreignKey, keyOwner, keyOwner.Keys[0]);
         }
@@ -5491,18 +5491,38 @@ internal static class StoreProcessor
     }
 
     /// <remarks>
-    /// Only certain mismatches are rejected. A converter on one side only is not judged: whether its
-    /// provider value equals the other column's native value depends on the provider (a Guid converted to
-    /// text matches a native Guid on SQLite, for example), and typed IDs rely on it.
+    /// Only certain mismatches are rejected. A converter on one side only is valid when its provider
+    /// value equals the other column's stored value, and typed IDs rely on that. Whether a Guid converted
+    /// to text equals a native Guid depends on the provider, so the dialect decides.
     /// </remarks>
-    private static bool KeyStorageMatches(ColumnData foreignKey, ColumnData key)
+    private static bool KeyStorageMatches(ColumnData foreignKey, ColumnData key, SqlBuilder sqlBuilder)
     {
         if (foreignKey.Converter is { } foreignKeyConverter && key.Converter is { } keyConverter)
         {
             return string.Equals(foreignKeyConverter.ConverterTypeDisplay, keyConverter.ConverterTypeDisplay, StringComparison.Ordinal);
         }
 
-        if (foreignKey.Converter is not null || key.Converter is not null || foreignKey.EnumAsString == key.EnumAsString)
+        if (foreignKey.Converter is not null || key.Converter is not null)
+        {
+            var converted = foreignKey.Converter is not null ? foreignKey : key;
+            var plain = foreignKey.Converter is not null ? key : foreignKey;
+
+            // The plain column stores the enum's own numbers. A converter from that enum to its own
+            // underlying type has no use except to store other numbers, so the join cannot match. A
+            // converter to another numeric type can store the same numbers, so it is not judged.
+            if (plain.Type.IsEnum && !plain.EnumAsString &&
+                string.Equals(plain.Type.NonNullableDisplayName, converted.Type.NonNullableDisplayName, StringComparison.Ordinal) &&
+                converted.Converter!.ProviderSpecialType == plain.Type.EnumUnderlyingSpecialType)
+            {
+                return false;
+            }
+
+            // An explicit SqlType replaces the dialect's column type, so the stored type is not known.
+            return !string.IsNullOrEmpty(plain.SqlType) || !string.IsNullOrEmpty(converted.SqlType) ||
+                !sqlBuilder.KeyTypesNeverMatch(plain.TypeClass, converted.TypeClass);
+        }
+
+        if (foreignKey.EnumAsString == key.EnumAsString)
         {
             return true;
         }

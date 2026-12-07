@@ -83,6 +83,12 @@ public abstract class SqlBuilder
 
     public virtual bool ComputedColumnDeclaresStoreType => false;
     public virtual bool RequiresBoundedComputedStrings => false;
+
+    /// <summary>
+    /// True when this dialect cannot match a key column of one type class with a key column of the
+    /// other, in either order. Return true only for pairs that are certain to fail.
+    /// </summary>
+    public virtual bool KeyTypesNeverMatch(DbTypeClass first, DbTypeClass second) => false;
     protected virtual bool DefaultExpressionPrecedesInlineConstraints => false;
     internal virtual string? GetSchemaManifestStoreType(IColumn column)
         => !string.IsNullOrEmpty(column.ComputedExpression) && !ComputedColumnDeclaresStoreType ? null : ColumnType(column);
