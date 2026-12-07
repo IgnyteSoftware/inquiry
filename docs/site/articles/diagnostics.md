@@ -1541,7 +1541,7 @@ Smallest correction: Remove the column from `Exclude`. To read only a few column
 
 InquiryQuery method is invalid. Default: error, enabled.
 
-Trigger: An `[InquiryQuery]` method cannot be generated. The SQL names a parameter that the method does not declare, or the method declares a parameter that the SQL does not use. Names match exactly, including case, and names in string literals, quoted identifiers and comments do not count. The diagnostic also reports two parameter names in the SQL that differ only in case, a parameter type that is not a bindable scalar, an unsupported return type, a row type that is not an `[InquiryTable]`, `[InquiryView]`, `[InquiryProjection]` or `[InquiryAdHoc]` class of the same assembly, and `Scalar = true` on a row result. The message says which.
+Trigger: An `[InquiryQuery]` method cannot be generated. The SQL names a parameter that the method does not declare, or the method declares a parameter that the SQL does not use. Names match exactly, including case, and names in string literals, quoted identifiers and comments do not count. The diagnostic also reports two parameter names in the SQL that differ only in case, a parameter type that is not a bindable scalar, an `[InquiryParameter(DbType = …)]` that the parameter type cannot bind as, an unsupported return type, a row type that is not an `[InquiryTable]`, `[InquiryView]`, `[InquiryProjection]` or `[InquiryAdHoc]` class of the same assembly, and `Scalar = true` on a row result. The message says which.
 
 Failing shape: `[InquiryQuery("SELECT * FROM [Activity] WHERE [TMemberKey] = @MemberKey")] Task<IReadOnlyList<Activity>> QueryAsync(int memberKey, CancellationToken cancellationToken = default);`
 

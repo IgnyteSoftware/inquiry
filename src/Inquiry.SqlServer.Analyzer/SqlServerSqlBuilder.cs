@@ -59,6 +59,8 @@ internal sealed class SqlServerSqlBuilder : SqlBuilder
     /// </summary>
     public override bool EmitsParameterSizePrecision => true;
 
+    public override string LegacyDateTimeDbTypeExpression => "global::System.Data.DbType.DateTime";
+
     /// <summary>
     /// SQL Server binds IN collections as table-valued parameters (TVPs): the SQL stays
     /// <c>col IN (SELECT [Value] FROM @name)</c> for every list length, so prepared statements stay
