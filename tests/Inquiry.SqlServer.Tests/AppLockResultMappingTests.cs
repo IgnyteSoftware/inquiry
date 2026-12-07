@@ -1,12 +1,18 @@
 using System.Data;
 using Inquiry.Commands;
+using Inquiry.DependencyInjection;
+using Inquiry.SqlServer.DependencyInjection;
+using Inquiry.Testing;
 using Inquiry.Transactions;
+using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Inquiry.SqlServer.Tests;
 
 /// <summary>
 /// Maps every documented <c>sp_getapplock</c> return code (#611). The live suite cannot force
-/// -2 or -999 through the helper, so a fake transaction returns each code.
+/// -2 or -999 through the helper, so a fake transaction returns each code. The <see cref="IInquiry"/>
+/// overload (#638) runs over a <see cref="ScriptedDatabase"/>.
 /// </summary>
 public sealed class AppLockResultMappingTests
 {
@@ -64,6 +70,56 @@ public sealed class AppLockResultMappingTests
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => transaction.AcquireAppLockAsync("orders", SqlServerAppLockMode.Shared, TimeSpan.FromMilliseconds(-2)));
         await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => transaction.AcquireAppLockAsync("orders", SqlServerAppLockMode.Shared, TimeSpan.FromDays(25)));
         Assert.Empty(transaction.Commands);
+    }
+
+    [Fact]
+    public async Task AmbientOverloadRunsTheSameCommandInTheActiveTransaction()
+    {
+        var database = new ScriptedDatabase(SqlClientFactory.Instance)
+            .Enqueue(ScriptedResult.Scalar(0))
+            .Enqueue(ScriptedResult.Scalar(-1));
+        await using var services = CreateServices(database);
+        var inquiry = services.GetRequiredService<IInquiry>();
+
+        await inquiry.ExecuteInTransactionAsync(async _ =>
+        {
+            await inquiry.AcquireAppLockAsync("orders", SqlServerAppLockMode.Exclusive, TimeSpan.FromSeconds(5));
+            var error = await Assert.ThrowsAsync<SqlServerAppLockException>(
+                () => inquiry.AcquireAppLockAsync("orders", SqlServerAppLockMode.Shared, TimeSpan.Zero));
+            Assert.Equal(SqlServerAppLockFailure.Timeout, error.Failure);
+        });
+
+        var transaction = Assert.Single(database.Transactions);
+        Assert.Equal(2, database.Commands.Count);
+        Assert.All(database.Commands, command => Assert.Same(transaction, command.Transaction));
+        Assert.Contains("@LockOwner = N'Transaction'", database.Commands[0].CommandText, StringComparison.Ordinal);
+        Assert.Equal(new object?[] { "orders", "Exclusive", 5000 }, database.Commands[0].Parameters.Select(p => p.Value));
+    }
+
+    [Fact]
+    public async Task AmbientOverloadWithoutATransactionThrowsBeforeExecuting()
+    {
+        var database = new ScriptedDatabase(SqlClientFactory.Instance);
+        await using var services = CreateServices(database);
+        var inquiry = services.GetRequiredService<IInquiry>();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => inquiry.AcquireAppLockAsync("orders", SqlServerAppLockMode.Exclusive, TimeSpan.Zero));
+
+        // A transaction that has ended is not active either.
+        await inquiry.ExecuteInTransactionAsync(_ => Task.CompletedTask);
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => inquiry.AcquireAppLockAsync("orders", SqlServerAppLockMode.Exclusive, TimeSpan.Zero));
+
+        Assert.Empty(database.Commands);
+    }
+
+    private static ServiceProvider CreateServices(ScriptedDatabase database)
+    {
+        var services = new ServiceCollection();
+        services.AddInquiry();
+        services.AddInquirySqlServer(database.DataSource);
+        return services.BuildServiceProvider();
     }
 
     private sealed class ScalarTransaction(int result) : IInquiryTransaction

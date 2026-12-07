@@ -211,7 +211,7 @@ each mode does while another transaction holds the row.
 
 An application lock serializes work by name instead of by row, for example one import per tenant
 at a time. On SQL Server, call `AcquireAppLockAsync` from `Ignyte.Inquiry.SqlServer` on the
-transaction handle. It runs `sp_getapplock` with `@LockOwner = 'Transaction'` and checks the result:
+transaction handle or on `IInquiry`. It runs `sp_getapplock` with `@LockOwner = 'Transaction'` and checks the result:
 
 ```csharp
 using Inquiry.SqlServer;
@@ -225,8 +225,27 @@ await inquiry.ExecuteInTransactionAsync(async tx =>
 });
 ```
 
+Code that runs inside the transaction but has only the `IInquiry`, such as a repository that the
+transaction body calls, takes the same lock through the `IInquiry` overload:
+
+```csharp
+public sealed class ImportRepository(IInquiry inquiry)
+{
+    public async Task LockTenantAsync(int tenantId, CancellationToken cancellationToken)
+    {
+        // The lock belongs to the transaction that is active on this async flow.
+        await inquiry.AcquireAppLockAsync($"import:{tenantId}", SqlServerAppLockMode.Exclusive, TimeSpan.FromSeconds(10), cancellationToken);
+    }
+}
+```
+
+Both forms take one lock with one owner, the outermost transaction, and all of this section applies
+to both. The `IInquiry` overload throws `InvalidOperationException` when no Inquiry transaction is
+active on the current async flow, and sends no SQL. It needs the built-in `IInquiry`: another
+implementation throws `NotSupportedException`.
+
 SQL Server releases the lock when the transaction commits or rolls back. A lock acquired through a
-savepoint handle belongs to the outer transaction. If that savepoint rolls back, SQL Server also
+savepoint handle, or through `IInquiry` inside a nested transaction, belongs to the outer transaction. If that savepoint rolls back, SQL Server also
 releases a lock first acquired after the savepoint. It does not undo a mode change: a `Shared` lock
 taken before the savepoint and converted to `Exclusive` after it stays `Exclusive` until the
 transaction ends. There is no release method, and session-owned locks are not supported.
