@@ -6,6 +6,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `AcquireAppLockAsync` in `Ignyte.Inquiry.SqlServer` has an `IInquiry` overload that takes the application lock on the Inquiry transaction that is active on the current async flow. Code that runs inside a transaction but receives only `IInquiry`, such as a repository called from `ExecuteInTransactionAsync`, no longer needs hand-written `sp_getapplock` SQL. The lock, timeout and `SqlServerAppLockException` outcomes are the same as for the `IInquiryTransaction` overload. With no active transaction it throws `InvalidOperationException` and sends no SQL. The transactions guide shows both forms.
+
 ### Changed
 
 - Package dependencies are updated: `Microsoft.Data.SqlClient` 8.0.0, `Npgsql` 10.0.4, `Oracle.ManagedDataAccess.Core` 23.26.401, `System.Configuration.ConfigurationManager` 11.0.0, and `System.Security.Cryptography.Pkcs` 10.0.15.

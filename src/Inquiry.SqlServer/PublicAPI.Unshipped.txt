@@ -16,6 +16,7 @@ Inquiry.SqlServer.SqlServerAppLockMode.Shared = 0 -> Inquiry.SqlServer.SqlServer
 Inquiry.SqlServer.SqlServerAppLockMode.Update = 1 -> Inquiry.SqlServer.SqlServerAppLockMode
 Inquiry.SqlServer.SqlServerInquiryTransactionExtensions
 static Inquiry.SqlServer.SqlServerInquiryTransactionExtensions.AcquireAppLockAsync(this Inquiry.Transactions.IInquiryTransaction! transaction, string! resource, Inquiry.SqlServer.SqlServerAppLockMode mode, System.TimeSpan timeout, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+static Inquiry.SqlServer.SqlServerInquiryTransactionExtensions.AcquireAppLockAsync(this Inquiry.IInquiry! inquiry, string! resource, Inquiry.SqlServer.SqlServerAppLockMode mode, System.TimeSpan timeout, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Inquiry.SqlServer.Parameters.InquiryJsonInParameter
 Inquiry.SqlServer.SqlServerInListBindingAttribute
 Inquiry.SqlServer.SqlServerInListBindingAttribute.Binding.get -> Inquiry.Stores.InListBinding

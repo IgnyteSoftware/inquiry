@@ -107,6 +107,21 @@ internal sealed class DefaultInquiry : IInquiry
         }
     }
 
+    // The pipeline of the transaction that is active on this async flow, or null when none is active.
+    internal IInquiryRequestPipeline? AmbientTransactionPipeline
+    {
+        get
+        {
+            var slot = _ambientSlot.Value;
+            if (slot?.State == AmbientTransactionSlotState.Closed)
+            {
+                throw CreateClosedAmbientTransactionException();
+            }
+
+            return slot?.Pipeline;
+        }
+    }
+
     private static ObjectDisposedException CreateClosedAmbientTransactionException()
         => new(
             "Inquiry ambient transaction",

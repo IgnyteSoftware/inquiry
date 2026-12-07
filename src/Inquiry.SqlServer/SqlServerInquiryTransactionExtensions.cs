@@ -50,6 +50,63 @@ public static class SqlServerInquiryTransactionExtensions
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(transaction);
+        await AcquireAsync(transaction.ExecuteScalarAsync<int>, resource, mode, timeout, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Acquires a SQL Server application lock owned by the Inquiry transaction that is active on the
+    /// current async flow. Use it in code that runs inside a transaction but holds only the
+    /// <see cref="IInquiry"/>. The lock, its release and the failures are the same as for
+    /// <see cref="AcquireAppLockAsync(IInquiryTransaction, string, SqlServerAppLockMode, TimeSpan, CancellationToken)"/>.
+    /// </summary>
+    /// <param name="inquiry">The Inquiry facade that began the transaction.</param>
+    /// <param name="resource">The lock name, 1 to 255 characters. SQL Server compares names
+    /// binary, so the comparison is case-sensitive.</param>
+    /// <param name="mode">The lock mode.</param>
+    /// <param name="timeout">How long to wait for the lock. <see cref="TimeSpan.Zero"/> does not
+    /// wait. <see cref="System.Threading.Timeout.InfiniteTimeSpan"/> waits until the lock is granted
+    /// or <paramref name="cancellationToken"/> is canceled. Sub-millisecond values round up.</param>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    /// <returns>A task that completes when the lock is granted (return code 0 or 1).</returns>
+    /// <exception cref="InvalidOperationException">No Inquiry transaction is active on the current
+    /// async flow. No SQL is sent.</exception>
+    /// <exception cref="NotSupportedException"><paramref name="inquiry"/> is not the built-in
+    /// implementation, so its active transaction is unknown.</exception>
+    /// <exception cref="SqlServerAppLockException"><c>sp_getapplock</c> returned -1, -2, -3 or -999.
+    /// <see cref="SqlServerAppLockException.Failure"/> names the outcome.</exception>
+    /// <exception cref="ArgumentException"><paramref name="resource"/> is empty or longer than 255 characters.</exception>
+    /// <exception cref="ArgumentOutOfRangeException"><paramref name="mode"/> is undefined, or
+    /// <paramref name="timeout"/> is negative (other than infinite) or longer than <see cref="int.MaxValue"/> milliseconds.</exception>
+    /// <exception cref="OperationCanceledException"><paramref name="cancellationToken"/> was canceled.</exception>
+    public static async Task AcquireAppLockAsync(
+        this IInquiry inquiry,
+        string resource,
+        SqlServerAppLockMode mode,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(inquiry);
+        if (inquiry is not DefaultInquiry defaultInquiry)
+        {
+            throw new NotSupportedException("An application lock on the active transaction requires the built-in DefaultInquiry.");
+        }
+
+        // Run on the transaction's own pipeline, so the lock request can never go to a connection outside the transaction.
+        var pipeline = defaultInquiry.AmbientTransactionPipeline
+            ?? throw new InvalidOperationException(
+                "An application lock is owned by a transaction, but no Inquiry transaction is active. " +
+                "Call AcquireAppLockAsync inside IInquiry.BeginTransactionAsync or ExecuteInTransactionAsync.");
+
+        await AcquireAsync(pipeline.ExecuteScalarAsync<int>, resource, mode, timeout, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static async Task AcquireAsync(
+        Func<InquiryCommand, CancellationToken, Task<int>> executeScalarAsync,
+        string resource,
+        SqlServerAppLockMode mode,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
         ArgumentException.ThrowIfNullOrEmpty(resource);
         if (resource.Length > MaxResourceLength)
         {
@@ -92,7 +149,7 @@ public static class SqlServerInquiryTransactionExtensions
             ],
             commandTimeout: commandTimeoutSeconds);
 
-        var result = await transaction.ExecuteScalarAsync<int>(command, cancellationToken).ConfigureAwait(false);
+        var result = await executeScalarAsync(command, cancellationToken).ConfigureAwait(false);
         if (result is 0 or 1)
         {
             return;
