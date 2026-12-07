@@ -5459,7 +5459,7 @@ internal static class StoreProcessor
     /// </summary>
     /// <remarks>
     /// The converter's signature does not show if it changes the stored numbers. If it does, the join
-    /// matches no rows. If it only validates the value, the join works. So this is a warning (INQ124),
+    /// misses rows. If it only validates the value, the join works. So this is a warning (INQ124),
     /// and the relation is still generated.
     /// </remarks>
     internal static RelationKeyPair? FindOneSidedEnumConverter(

@@ -1194,7 +1194,7 @@ internal static class InquiryDiagnosticDescriptors
     // stored numbers. A converter that only validates the value keeps them, and that join works.
     public static readonly DiagnosticDescriptor RelationEnumConverterOnOneSide = new(
         "INQ124", "Relationship key has an enum value converter on one side only",
-        "Entity '{0}' relation '{1}' joins '{2}' ({3}) to '{4}', which stores the same enum with no converter. If the converter changes the stored numbers, the relation returns no rows: give both columns the same value converter. If the converter keeps the enum's numbers, suppress this warning.",
+        "Entity '{0}' relation '{1}' joins '{2}' ({3}) to '{4}', which stores the same enum with no converter. If the converter changes the stored numbers, the relation misses related rows: give both columns the same value converter. If the converter keeps the enum's numbers, suppress this warning.",
         "Inquiry", DiagnosticSeverity.Warning, isEnabledByDefault: true,
         helpLinkUri: "https://ignytesoftware.github.io/inquiry/articles/diagnostics.html#inq124");
 }
