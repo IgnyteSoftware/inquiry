@@ -54,8 +54,9 @@ public sealed class InquiryParameterAttribute : Attribute
     /// A <see cref="System.DateTime"/> parameter accepts <c>DateTime</c>, <c>DateTime2</c> and
     /// <c>Date</c>. A <see cref="string"/> parameter accepts <c>String</c>, <c>AnsiString</c>,
     /// <c>StringFixedLength</c> and <c>AnsiStringFixedLength</c>, and the value takes precedence over
-    /// <see cref="IsUnicode"/>. A <see cref="decimal"/> parameter accepts <c>Decimal</c> and
-    /// <c>Currency</c>. Any other value is build error INQ123. Only SQL Server has separate
+    /// <see cref="IsUnicode"/>. A <see cref="char"/> parameter accepts <c>StringFixedLength</c> and
+    /// <c>AnsiStringFixedLength</c>. Every other parameter type accepts only the type it binds as
+    /// without the setting. Any other value is build error INQ123. Only SQL Server has separate
     /// <c>datetime</c> and <c>datetime2</c> parameter types, so on other providers <c>DateTime</c>
     /// and <c>DateTime2</c> bind the same type.
     /// </remarks>

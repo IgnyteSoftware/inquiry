@@ -269,10 +269,9 @@ public sealed partial class InquiryGeneratorTests
     public void Query_StringParameterDbTypeAlsoSetsTheSizeLimit()
     {
         var source = QueryHeader + """
-                [InquiryQuery("SELECT COUNT(*) FROM Activity WHERE Code = @code AND Fee = @fee")]
+                [InquiryQuery("SELECT COUNT(*) FROM Activity WHERE Code = @code")]
                 public partial Task<long> CountAsync(
                     [InquiryParameter(DbType = System.Data.DbType.AnsiStringFixedLength, Length = 6000)] string code,
-                    [InquiryParameter(DbType = System.Data.DbType.Currency)] decimal fee,
                     CancellationToken cancellationToken = default);
             }
             """;
@@ -283,7 +282,6 @@ public sealed partial class InquiryGeneratorTests
 
         Assert.Contains("_p0.DbType = global::System.Data.DbType.AnsiStringFixedLength;", text);
         Assert.Contains("_p0.Size = 6000;", text);
-        Assert.Contains("_p1.DbType = global::System.Data.DbType.Currency;", text);
     }
 
     [Theory]
@@ -291,6 +289,7 @@ public sealed partial class InquiryGeneratorTests
     [InlineData("[InquiryParameter(DbType = System.Data.DbType.String)] DateTime value", "cannot bind as DbType.String")]
     [InlineData("[InquiryParameter(DbType = System.Data.DbType.DateTime)] DateTimeOffset value", "cannot bind as DbType.DateTime")]
     [InlineData("[InquiryParameter(DbType = System.Data.DbType.Int64)] DayOfWeek value", "cannot bind as DbType.Int64")]
+    [InlineData("[InquiryParameter(DbType = System.Data.DbType.Currency)] decimal value", "cannot bind as DbType.Currency")]
     [InlineData("[InquiryParameter(DbType = (System.Data.DbType)999)] DateTime value", "cannot bind as DbType.999")]
     public void Query_IncompatibleParameterDbTypeReportsINQ123(string parameter, string expected)
     {

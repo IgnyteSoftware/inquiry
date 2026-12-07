@@ -141,7 +141,6 @@ is build error `INQ123`.
 | `DateTime` | `DateTime2` (default), `DateTime`, `Date` |
 | `string` | `String` (default), `AnsiString`, `StringFixedLength`, `AnsiStringFixedLength`. The value takes precedence over `IsUnicode`. |
 | `char` | `StringFixedLength` (default), `AnsiStringFixedLength` |
-| `decimal` | `Decimal` (default), `Currency` |
 | Any other type | Only its default |
 
 Only SQL Server has separate `datetime` and `datetime2` parameter types. On the other providers

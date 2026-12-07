@@ -65,7 +65,6 @@ internal static class DbTypeMapper
             SpecialType.System_DateTime => dbTypeName is "DateTime" or "DateTime2" or "Date",
             SpecialType.System_String => dbTypeName is "String" or "AnsiString" or "StringFixedLength" or "AnsiStringFixedLength",
             SpecialType.System_Char => dbTypeName is "AnsiStringFixedLength",
-            SpecialType.System_Decimal => dbTypeName is "Currency",
             _ => false,
         };
     }
