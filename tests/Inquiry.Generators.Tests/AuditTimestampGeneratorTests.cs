@@ -58,8 +58,11 @@ public sealed partial class InquiryGeneratorTests
 
         // Insert: CreatedAt stamped only when unset; ModifiedAt stamped unconditionally.
         Assert.Contains("if (doc.CreatedAt == default)", text);
-        Assert.Contains("doc.CreatedAt = global::System.DateTime.UtcNow;", text);
-        Assert.Contains("doc.ModifiedAt = global::System.DateTime.UtcNow;", text);
+        // Both stamps of one operation read the injected clock once.
+        Assert.Contains("var _now = Inquiry.TimeProvider.GetUtcNow();", text);
+        Assert.Contains("doc.CreatedAt = _now.UtcDateTime;", text);
+        Assert.Contains("doc.ModifiedAt = _now.UtcDateTime;", text);
+        Assert.DoesNotContain(".UtcNow", text);
 
         // The UPDATE SET must not touch CreatedAt — and the update binder must not bind it
         // (an unreferenced parameter is rejected by some providers).
@@ -70,7 +73,10 @@ public sealed partial class InquiryGeneratorTests
 
         // Batch update: ModifiedAt is stamped in the descriptor binder when an item is admitted to a
         // bounded runtime chunk. CreatedAt remains immutable and is not present in the update binder.
-        Assert.Contains("_it.ModifiedAt = global::System.DateTime.UtcNow;", text);
+        // The descriptor is built per call, so every item of the batch gets the same instant.
+        Assert.Contains("_it.ModifiedAt = _now.UtcDateTime;", text);
+        Assert.Matches(@"private static global::Inquiry\.Commands\.InquiryBatchCommand<global::Demo\.Doc> _batch_UpdateAllAsync_\w+\(global::System\.DateTimeOffset _now\) => new\(", text);
+        Assert.Matches(@"return Inquiry\.ExecuteBatchAsync\(_batch_UpdateAllAsync_\w+\(Inquiry\.TimeProvider\.GetUtcNow\(\)\), ", text);
         Assert.DoesNotContain("_it.CreatedAt", text);
     }
 
@@ -116,10 +122,11 @@ public sealed partial class InquiryGeneratorTests
         var tree = Assert.Single(result.RunResult.GeneratedTrees, static t => t.FilePath.EndsWith("DocStore.InquiryStore.g.cs", StringComparison.Ordinal));
         var text = tree.GetText().ToString();
 
-        // Nullable DateTimeOffset: null-check + DateTimeOffset.UtcNow.
+        // Nullable DateTimeOffset: null-check + the clock's instant, unconverted.
         Assert.Contains("if (doc.CreatedAt is null)", text);
-        Assert.Contains("doc.CreatedAt = global::System.DateTimeOffset.UtcNow;", text);
-        Assert.Contains("doc.ModifiedAt = global::System.DateTimeOffset.UtcNow;", text);
+        Assert.Contains("var _now = Inquiry.TimeProvider.GetUtcNow();", text);
+        Assert.Contains("doc.CreatedAt = _now;", text);
+        Assert.Contains("doc.ModifiedAt = _now;", text);
 
         // Insert half writes CreatedAt; the conflict UPDATE SET excludes it.
         Assert.Contains("INSERT INTO \\\"Doc\\\" (\\\"Id\\\", \\\"Title\\\", \\\"CreatedAt\\\", \\\"ModifiedAt\\\")", text);

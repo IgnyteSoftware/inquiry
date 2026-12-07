@@ -35,6 +35,7 @@ internal sealed class DefaultInquiry : IInquiry
     private readonly IServiceProvider _serviceProvider;
     private readonly InquiryOptions? _options;
     private readonly bool _recordTelemetryDetails;
+    private TimeProvider? _timeProvider;
 
     // The slot stores a *holder* rather than the pipeline directly. Setting an AsyncLocal
     // value from inside an async callee does not propagate back to the caller (see
@@ -130,6 +131,10 @@ internal sealed class DefaultInquiry : IInquiry
 
     /// <inheritdoc />
     public bool ThrowOnConcurrencyConflict => _options?.ThrowOnConcurrencyConflict ?? false;
+
+    /// <inheritdoc />
+    public TimeProvider TimeProvider
+        => _timeProvider ??= _serviceProvider.GetService(typeof(TimeProvider)) as TimeProvider ?? TimeProvider.System;
 
     /// <inheritdoc />
     public int MaxParametersPerCommand => _options?.MaxParametersPerCommand ?? InquiryOptions.DefaultMaxParametersPerCommand;

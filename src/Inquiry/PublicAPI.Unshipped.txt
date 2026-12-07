@@ -38,3 +38,4 @@ Inquiry.Stores.InquirySelectOneByFieldAttribute.LockMode.get -> Inquiry.Stores.I
 Inquiry.Stores.InquirySelectOneByFieldAttribute.LockMode.set -> void
 Inquiry.Stores.InquiryParameterAttribute.DbType.get -> System.Data.DbType
 Inquiry.Stores.InquiryParameterAttribute.DbType.set -> void
+Inquiry.IInquiry.TimeProvider.get -> System.TimeProvider!
