@@ -146,11 +146,14 @@ when a duplicate must not stay updated.
 For a nullable column, `null` from the single-row value form means either that no row matched or
 that the new value is `NULL`. Return the entity or a projection when you need to tell them apart.
 
-Each provider reads the values in the statement that updates them:
+Each provider reads the values in the statement that updates them. It reads only the columns of the
+result: every column for the entity, the projection's columns, or the one updated column for a value.
+A value is read as the entity reads that column, through its converter and `[InquiryDateTimeKind]`,
+but no entity is built. Code in the entity's constructor and property accessors does not run on it.
 
 | Provider | How the values are read |
 |---|---|
-| SQL Server | `OUTPUT INSERTED.*` into a table variable typed from each column's `SqlType`, then a `SELECT` from it. The table variable also lets the update run on a table with triggers. |
+| SQL Server | `OUTPUT INSERTED` of those columns into a table variable typed from each column's `SqlType`, then a `SELECT` from it. The table variable also lets the update run on a table with triggers. |
 | PostgreSQL, SQLite | `UPDATE ... RETURNING`. |
 | Oracle | A PL/SQL block collects the `ROWID` of each updated row, then opens a cursor over those rows while the update still holds their locks. One call can update at most 32,767 rows. A larger update fails, and Oracle rolls back the whole block. The read depends on each row keeping its `ROWID`. Do not use these return types on a partitioned table with row movement when the update changes the partition key, or on an index-organized table. Inquiry does not test those tables. |
 | MySQL, MariaDB | Not supported. Neither has `UPDATE ... RETURNING`, so these return types report [INQ039](../diagnostics.md#inq039). Return `Task<int>`, or read the rows with a [locking select](row-locking.md) in a transaction and then update them. |

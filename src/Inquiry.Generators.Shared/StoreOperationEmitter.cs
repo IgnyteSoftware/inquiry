@@ -1543,8 +1543,8 @@ internal static class StoreOperationEmitter
                 source.AppendLine($"        return {query};");
                 break;
 
-            // The value is read through the entity materializer, so converters and provider types
-            // behave as they do on the entity's own reads.
+            // The row is a box that holds the SET column, read as the entity materializer reads it,
+            // so converters and provider types behave as they do on the entity's own reads.
             case PredicateUpdateReturn.Scalar when method.ReturnsList:
                 var rows = LocalName(method, "_rows");
                 var values = LocalName(method, "_values");
@@ -1553,7 +1553,9 @@ internal static class StoreOperationEmitter
                 source.AppendLine($"        var {values} = new global::System.Collections.Generic.List<{method.ScalarResultType}>({rows}.Count);");
                 source.AppendLine($"        for (var {index} = 0; {index} < {rows}.Count; {index}++)");
                 source.AppendLine("        {");
-                source.AppendLine($"            {values}.Add({rows}[{index}].{setColumns[0].PropertyName});");
+                // StrongBox<T>.Value is [MaybeNull], which warns for a column that is not nullable.
+                // A nullable column keeps its warning when the method returns a non-nullable list.
+                source.AppendLine($"            {values}.Add({rows}[{index}].Value{(setColumns[0].Type.IsNullable ? string.Empty : "!")});");
                 source.AppendLine("        }");
                 source.AppendLine($"        return {values};");
                 break;
@@ -1561,7 +1563,7 @@ internal static class StoreOperationEmitter
             case PredicateUpdateReturn.Scalar:
                 var row = LocalName(method, "_row");
                 source.AppendLine($"        var {row} = await {query}.ConfigureAwait(false);");
-                source.AppendLine($"        return {row}?.{setColumns[0].PropertyName};");
+                source.AppendLine($"        return {row}?.Value;");
                 break;
 
             default:
