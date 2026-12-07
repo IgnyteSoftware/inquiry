@@ -39,7 +39,7 @@ The [diagnostic repair index](diagnostics.md) has the fix for each ID.
 
 | Diagnostic | What it reports | Fix |
 |---|---|---|
-| `INQ104` | On PostgreSQL, a relation that joins a `uuid` key column to a text key column, such as a `Guid` converted to `string` on one side only. The query failed when it ran. | Put the same value converter on both key columns, or remove it from both. |
+| `INQ104` | On PostgreSQL, a relation that joins a `uuid` key column to a text key column, when one of the two has a value converter and neither has an explicit `SqlType`, such as a `Guid` converted to `string` on one side only. The query failed when it ran. | Put the same value converter on both key columns, or remove it from both. |
 | `INQ106` | Two properties of an `[InquiryAdHoc]` DTO or `[InquiryProjection]` claim the same column name, without regard to case. | Rename one `[InquiryAdHoc]` property. For a projection, give one property a distinct `[InquiryColumn]` name, or rename it if its column name comes from the property name. |
 | `INQ114` | An `[InquiryStoredProcedure]` method that the target database cannot run. Procedures run on SQL Server and Oracle only. | Remove the method, or call the SQL through `IInquiry`. On Oracle, see [stored procedures](features/stored-procedures.md). |
 | `INQ115` | `[InquiryWhere]` criteria on an operation that ignores them. | Use `[InquirySelectAllByPredicate]` or `[InquiryCount]`, or remove the criteria. |
