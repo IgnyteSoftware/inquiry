@@ -1310,14 +1310,11 @@ Smallest correction: Remove the option and map the table and columns on the junc
 
 Relationship key columns store values differently. Default: error, enabled.
 
-Trigger: A relation joins a foreign key to a key whose stored representation differs: an enum stored as text against a numeric column, or two different value converters. A value converter on one side only is reported in two cases:
+Trigger: A relation joins a foreign key to a key whose stored representation differs: an enum stored as text against a numeric column, or two different value converters. A value converter on one side only is reported in one case, on PostgreSQL: one column stores a `uuid` and the other stores text, such as a `Guid` converted to `string` against a plain `Guid`. PostgreSQL cannot compare the two, so the query fails when it runs. This check skips a pair where either column has an explicit `SqlType`. The other providers do not report this shape.
 
-- The converter stores an enum as its underlying type, and the other column stores the same enum with no converter. The converter exists to store other numbers than the enum's own, so the join matches no rows.
-- On PostgreSQL, one column stores a `uuid` and the other stores text, such as a `Guid` converted to `string` against a plain `Guid`. PostgreSQL cannot compare the two. The other providers accept this shape. A column with an explicit `SqlType` is not checked.
+Other one-sided converters are not errors. A typed ID converted to the plain key type, with a plain foreign key of that type, stays valid on every provider. An enum converter on one side only is warning [INQ124](#inq124).
 
-Other one-sided converters are not reported. A typed ID converted to the plain key type, with a plain foreign key of that type, stays valid on every provider.
-
-Failing shape: A junction property with `[InquiryEnumAsString]` paired with a numeric enum key. A `Grade` key with `Converter = typeof(GradeCodes)`, where `GradeCodes` converts `Grade` to `int`, referenced by a plain `Grade` foreign key.
+Failing shape: A junction property with `[InquiryEnumAsString]` paired with a numeric enum key. On PostgreSQL, a `Guid` foreign key with a `Guid`-to-`string` converter that references a plain `Guid` key.
 
 Smallest correction: Map both columns with the same value converter and enum storage. Joining across different converters is not supported. See [eager loading](features/eager-loading.md#relation-validation).
 
@@ -1551,5 +1548,17 @@ Trigger: An `[InquiryQuery]` method cannot be generated. The SQL names a paramet
 Failing shape: `[InquiryQuery("SELECT * FROM [Activity] WHERE [TMemberKey] = @MemberKey")] Task<IReadOnlyList<Activity>> QueryAsync(int memberKey, CancellationToken cancellationToken = default);`
 
 Smallest correction: Make each SQL name match a parameter, here `@memberKey`, and use or remove every parameter. For SQL that declares local variables or changes at run time, use `IInquiry`. See [handwritten SQL](features/handwritten-queries.md).
+
+[Source descriptor](https://github.com/IgnyteSoftware/inquiry/blob/main/src/Inquiry.Generators.Shared/Diagnostics/InquiryDiagnosticDescriptors.cs).
+
+## INQ124
+
+Relationship key has an enum value converter on one side only. Default: warning, enabled.
+
+Trigger: A relation joins two key columns of the same enum type. One column has a value converter whose provider type is the enum's underlying type, such as `IInquiryValueConverter<Grade, int>`. The other column has no converter and is not `[InquiryEnumAsString]`, so it stores the enum's own numbers. If the converter stores other numbers, the join matches no rows and the relation is always empty. The generator cannot see what the converter stores, so this is a warning and the relation is still generated. It applies to ordinary relations and to single and composite many-to-many keys.
+
+Failing shape: A `Grade` key with `Converter = typeof(GradeCodes)`, where `GradeCodes` stores `Grade.Low` as `10`, referenced by a plain `Grade` foreign key.
+
+Smallest correction: Put the same converter on both key columns, or remove it from both. If the converter keeps the enum's numbers, for example because it only validates the value, the join works: suppress the warning with `<NoWarn>` or with `.editorconfig` severity. See [eager loading](features/eager-loading.md#relation-validation).
 
 [Source descriptor](https://github.com/IgnyteSoftware/inquiry/blob/main/src/Inquiry.Generators.Shared/Diagnostics/InquiryDiagnosticDescriptors.cs).

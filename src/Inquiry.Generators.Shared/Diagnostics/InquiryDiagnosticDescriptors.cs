@@ -9,7 +9,7 @@ internal static class InquiryDiagnosticDescriptors
     //
     // IDs in use:      INQ001, INQ002, INQ004–INQ012, INQ014, INQ016, INQ017, INQ018–INQ023,
     //                  INQ024–INQ026, INQ028–INQ032, INQ035–INQ041, INQ042, INQ043, INQ044,
-    //                  INQ045–INQ075, INQ077–INQ086, INQ087–INQ096, INQ116–INQ123. INQ076 is owned by SQL Server.
+    //                  INQ045–INQ075, INQ077–INQ086, INQ087–INQ096, INQ116–INQ124. INQ076 is owned by SQL Server.
     // Retired (do NOT reuse, keeps existing IDs stable): INQ003, INQ013, INQ015, INQ027 (projection
     //   on soft-delete, removed in P3 #14 — now supported).
     //
@@ -71,6 +71,7 @@ internal static class InquiryDiagnosticDescriptors
     //   INQ121         Upsert MatchOn                 (MatchOn names no unique index, an unusable property, or competes with another unique key on MySQL/MariaDB) [IN USE]
     //   INQ122         Select Exclude                 (an Exclude name is unknown, repeated, or names a column the read needs) [IN USE]
     //   INQ123         Handwritten store query        ([InquiryQuery] unknown or unused parameter, unbindable parameter, unsupported return) [IN USE]
+    //   INQ124         One-sided enum converter       (a relation joins an enum converted to its underlying type to the same enum with no converter) [IN USE]
     // ---------------------------------------------------------------------------------------------
 
 
@@ -1188,4 +1189,12 @@ internal static class InquiryDiagnosticDescriptors
         "Store method '{0}' has an invalid [InquiryQuery]: {1}",
         "Inquiry", DiagnosticSeverity.Error, isEnabledByDefault: true,
         helpLinkUri: "https://ignytesoftware.github.io/inquiry/articles/diagnostics.html#inq123");
+
+    // INQ124 is a warning, not an error: the converter's signature does not show if it changes the
+    // stored numbers. A converter that only validates the value keeps them, and that join works.
+    public static readonly DiagnosticDescriptor RelationEnumConverterOnOneSide = new(
+        "INQ124", "Relationship key has an enum value converter on one side only",
+        "Entity '{0}' relation '{1}' joins '{2}' ({3}) to '{4}', which stores the same enum with no converter. If the converter changes the stored numbers, the relation returns no rows: give both columns the same value converter. If the converter keeps the enum's numbers, suppress this warning.",
+        "Inquiry", DiagnosticSeverity.Warning, isEnabledByDefault: true,
+        helpLinkUri: "https://ignytesoftware.github.io/inquiry/articles/diagnostics.html#inq124");
 }

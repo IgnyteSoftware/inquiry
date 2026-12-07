@@ -513,6 +513,10 @@ public abstract class InquiryGeneratorBase : IIncrementalGenerator
             {
                 context.ReportDiagnostic(CreateKeyStorageMismatch(location, entity, relation, mismatch));
             }
+            else if (StoreProcessor.FindOneSidedEnumConverter(entity, relation, child, junction: null) is { } oneSided)
+            {
+                context.ReportDiagnostic(CreateOneSidedEnumConverter(location, entity, relation, oneSided));
+            }
         }
     }
 
@@ -542,6 +546,19 @@ public abstract class InquiryGeneratorBase : IIncrementalGenerator
             entity.Name, relation.PropertyName,
             pair.ForeignKeyOwner.Name + "." + pair.ForeignKey.PropertyName, DescribeKeyStorage(pair.ForeignKey),
             pair.KeyOwner.Name + "." + pair.Key.PropertyName, DescribeKeyStorage(pair.Key));
+
+    private static Diagnostic CreateOneSidedEnumConverter(
+        Location? location, EntityData entity, RelationData relation, StoreProcessor.RelationKeyPair pair)
+    {
+        var (converted, convertedOwner, plain, plainOwner) = pair.ForeignKey.Converter is not null
+            ? (pair.ForeignKey, pair.ForeignKeyOwner, pair.Key, pair.KeyOwner)
+            : (pair.Key, pair.KeyOwner, pair.ForeignKey, pair.ForeignKeyOwner);
+        return Diagnostic.Create(
+            InquiryDiagnosticDescriptors.RelationEnumConverterOnOneSide, location,
+            entity.Name, relation.PropertyName,
+            convertedOwner.Name + "." + converted.PropertyName, DescribeKeyStorage(converted),
+            plainOwner.Name + "." + plain.PropertyName);
+    }
 
     private static string DescribeKeyStorage(ColumnData column)
     {
@@ -648,7 +665,10 @@ public abstract class InquiryGeneratorBase : IIncrementalGenerator
             return CreateKeyStorageMismatch(location, entity, relation, mismatch);
         }
 
-        return null;
+        // Not a failure: INQ124 is a warning, and the relation is still generated.
+        return StoreProcessor.FindOneSidedEnumConverter(entity, relation, child, junction) is { } oneSided
+            ? CreateOneSidedEnumConverter(location, entity, relation, oneSided)
+            : null;
 
         // Drops the namespace for readability. Only the segment BEFORE any type argument list is scanned:
         // the last '.' in "global::System.Collections.Generic.List<global::Demo.Product>" sits inside the
