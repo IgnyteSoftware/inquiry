@@ -128,6 +128,21 @@ public sealed partial class InquiryGeneratorTests
         AssertCompiles(result);
     }
 
+    // StrongBox<T>.Value is [MaybeNull], so a non-nullable reference value must not warn.
+    [Fact]
+    public void ReferenceValueListReturnHasNoNullableWarning()
+    {
+        var result = RunGenerator(ReturningStore("""
+            [InquiryUpdate]
+            [InquirySet("Name", "'x'")]
+            [InquiryWhere("Category")]
+            public partial Task<IReadOnlyList<string>> RenameAsync(string category, CancellationToken cancellationToken = default);
+            """));
+
+        AssertCompiles(result);
+        Assert.DoesNotContain(result.Compilation.GetDiagnostics(), static diagnostic => diagnostic.Id is "CS8604" or "CS8620");
+    }
+
     [Theory]
     [InlineData("MySql")]
     [InlineData("MariaDb")]
@@ -161,7 +176,7 @@ public sealed partial class InquiryGeneratorTests
         var text = GeneratedStoreText(result, "ItemStore.InquiryStore.g.cs");
 
         AssertCompiles(result);
-        Assert.Contains("_values.Add(_rows[_i].Value);", text);
+        Assert.Contains("_values.Add(_rows[_i].Value!);", text);
         Assert.Contains("private const string _sqlUpdateWhere_BumpScoresAsync = \"DECLARE @_out TABLE ([Score] INT NULL); UPDATE [TItem] SET [Score] = [Score] + 1 OUTPUT INSERTED.[Score] INTO @_out WHERE [Category] = @Category; SELECT [Score] FROM @_out\";", text);
         // An entity return still outputs every column.
         Assert.Contains("private const string _sqlUpdateWhere_BumpItemsAsync = \"DECLARE @_out TABLE ([Id] BIGINT NULL, [Category] NVARCHAR(MAX) NULL, [Name] NVARCHAR(MAX) NULL, [Score] INT NULL, [State] NVARCHAR(MAX) NULL); UPDATE [TItem] SET [Score] = [Score] + 1 OUTPUT INSERTED.[Id], INSERTED.[Category], INSERTED.[Name], INSERTED.[Score], INSERTED.[State] INTO @_out WHERE [Category] = @Category; SELECT [Id], [Category], [Name], [Score], [State] FROM @_out\";", text);
