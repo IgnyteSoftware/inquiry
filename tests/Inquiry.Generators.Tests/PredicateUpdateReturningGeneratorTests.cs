@@ -27,10 +27,10 @@ public sealed partial class InquiryGeneratorTests
         """;
 
     [Theory]
-    [InlineData("Sqlite", "UPDATE \\\"TItem\\\" SET \\\"Score\\\" = \\\"Score\\\" + 1 WHERE \\\"Id\\\" = @Id RETURNING \\\"Id\\\", \\\"Category\\\", \\\"Name\\\", \\\"Score\\\", \\\"State\\\"")]
-    [InlineData("PostgreSql", "UPDATE \\\"TItem\\\" SET \\\"Score\\\" = \\\"Score\\\" + 1 WHERE \\\"Id\\\" = @Id RETURNING \\\"Id\\\", \\\"Category\\\", \\\"Name\\\", \\\"Score\\\", \\\"State\\\"")]
-    [InlineData("SqlServer", "DECLARE @_out TABLE ([Id] BIGINT NULL, [Category] NVARCHAR(MAX) NULL, [Name] NVARCHAR(MAX) NULL, [Score] INT NULL, [State] NVARCHAR(MAX) NULL); UPDATE [TItem] SET [Score] = [Score] + 1 OUTPUT INSERTED.[Id], INSERTED.[Category], INSERTED.[Name], INSERTED.[Score], INSERTED.[State] INTO @_out WHERE [Id] = @Id; SELECT [Id], [Category], [Name], [Score], [State] FROM @_out")]
-    [InlineData("Oracle", "DECLARE v_rowids SYS.ODCIVARCHAR2LIST; BEGIN UPDATE TItem SET Score = Score + 1 WHERE Id = :iq1$Idxxxx$30d4cf864d6e68 RETURNING ROWIDTOCHAR(ROWID) BULK COLLECT INTO v_rowids; OPEN :rc FOR SELECT Id, Category, Name, Score, State FROM TItem WHERE ROWID IN (SELECT CHARTOROWID(COLUMN_VALUE) FROM TABLE(v_rowids)); END;")]
+    [InlineData("Sqlite", "UPDATE \\\"TItem\\\" SET \\\"Score\\\" = \\\"Score\\\" + 1 WHERE \\\"Id\\\" = @Id RETURNING \\\"Score\\\"")]
+    [InlineData("PostgreSql", "UPDATE \\\"TItem\\\" SET \\\"Score\\\" = \\\"Score\\\" + 1 WHERE \\\"Id\\\" = @Id RETURNING \\\"Score\\\"")]
+    [InlineData("SqlServer", "DECLARE @_out TABLE ([Score] INT NULL); UPDATE [TItem] SET [Score] = [Score] + 1 OUTPUT INSERTED.[Score] INTO @_out WHERE [Id] = @Id; SELECT [Score] FROM @_out")]
+    [InlineData("Oracle", "DECLARE v_rowids SYS.ODCIVARCHAR2LIST; BEGIN UPDATE TItem SET Score = Score + 1 WHERE Id = :iq1$Idxxxx$30d4cf864d6e68 RETURNING ROWIDTOCHAR(ROWID) BULK COLLECT INTO v_rowids; OPEN :rc FOR SELECT Score FROM TItem WHERE ROWID IN (SELECT CHARTOROWID(COLUMN_VALUE) FROM TABLE(v_rowids)); END;")]
     public void SetBasedUpdateReturnsTheUpdatedValue(string dialect, string expectedSql)
     {
         var result = RunGenerator(ReturningStore(IncrementScoreMethod), dialect: dialect);
@@ -38,8 +38,10 @@ public sealed partial class InquiryGeneratorTests
 
         AssertCompiles(result);
         Assert.Contains($"private const string _sqlUpdateWhere_IncrementAsync = \"{expectedSql}\";", text);
-        Assert.Contains("var _row = await Inquiry.QuerySingleOrDefaultAsync<global::Demo.Item, long, global::Demo.ItemInquiryEntityStructMaterializer>(_cmd, default, cancellationToken).ConfigureAwait(false);", text);
-        Assert.Contains("return _row?.Score;", text);
+        // The value's own materializer reads the one returned column.
+        Assert.Contains("private readonly struct __InquiryReadMaterializer_IncrementAsync : global::Inquiry.Materialization.IInquiryEntityMaterializer<global::System.Runtime.CompilerServices.StrongBox<int>>", text);
+        Assert.Contains("var _row = await Inquiry.QuerySingleOrDefaultAsync<global::System.Runtime.CompilerServices.StrongBox<int>, long, __InquiryReadMaterializer_IncrementAsync>(_cmd, default, cancellationToken).ConfigureAwait(false);", text);
+        Assert.Contains("return _row?.Value;", text);
         Assert.Contains("The updated row or value, read as it is after the update, or null when no row matches.", text);
     }
 
@@ -57,7 +59,7 @@ public sealed partial class InquiryGeneratorTests
 
         AssertCompiles(result);
         Assert.Contains("UPDATE \\\"TItem\\\" SET \\\"Score\\\" = \\\"Score\\\" + 1 WHERE \\\"Id\\\" = @Id RETURNING", text);
-        Assert.Contains("return _row?.Score;", text);
+        Assert.Contains("return _row?.Value;", text);
     }
 
     [Fact]
@@ -103,7 +105,7 @@ public sealed partial class InquiryGeneratorTests
 
         AssertCompiles(result);
         Assert.Contains("DECLARE @_out1 TABLE (", text);
-        Assert.Contains("SET [Score] = [Score] + @_out OUTPUT INSERTED.[Id], INSERTED.[Category], INSERTED.[Name], INSERTED.[Score], INSERTED.[State] INTO @_out1 WHERE [Id] = @Id; SELECT [Id], [Category], [Name], [Score], [State] FROM @_out1", text);
+        Assert.Contains("SET [Score] = [Score] + @_out OUTPUT INSERTED.[Score] INTO @_out1 WHERE [Id] = @Id; SELECT [Score] FROM @_out1", text);
     }
 
     [Fact]
@@ -159,7 +161,10 @@ public sealed partial class InquiryGeneratorTests
         var text = GeneratedStoreText(result, "ItemStore.InquiryStore.g.cs");
 
         AssertCompiles(result);
-        Assert.Contains("_values.Add(_rows[_i].Score);", text);
+        Assert.Contains("_values.Add(_rows[_i].Value);", text);
+        Assert.Contains("private const string _sqlUpdateWhere_BumpScoresAsync = \"DECLARE @_out TABLE ([Score] INT NULL); UPDATE [TItem] SET [Score] = [Score] + 1 OUTPUT INSERTED.[Score] INTO @_out WHERE [Category] = @Category; SELECT [Score] FROM @_out\";", text);
+        // An entity return still outputs every column.
+        Assert.Contains("private const string _sqlUpdateWhere_BumpItemsAsync = \"DECLARE @_out TABLE ([Id] BIGINT NULL, [Category] NVARCHAR(MAX) NULL, [Name] NVARCHAR(MAX) NULL, [Score] INT NULL, [State] NVARCHAR(MAX) NULL); UPDATE [TItem] SET [Score] = [Score] + 1 OUTPUT INSERTED.[Id], INSERTED.[Category], INSERTED.[Name], INSERTED.[Score], INSERTED.[State] INTO @_out WHERE [Category] = @Category; SELECT [Id], [Category], [Name], [Score], [State] FROM @_out\";", text);
         Assert.Contains("return Inquiry.QueryListAsync<global::Demo.Item, string, global::Demo.ItemInquiryEntityStructMaterializer>(_cmd, default, cancellationToken);", text);
         Assert.Contains("return Inquiry.QueryListAsync<global::Demo.ItemScore, string, global::Demo.ItemScoreInquiryProjectionStructMaterializer>(_cmd, default, cancellationToken);", text);
         // The OUTPUT table takes the entity's store types for the projected columns.
@@ -200,7 +205,85 @@ public sealed partial class InquiryGeneratorTests
         var text = GeneratedStoreText(result, "AccountStore.InquiryStore.g.cs");
 
         AssertCompiles(result);
-        Assert.Contains("DECLARE @_out TABLE ([Id] UNIQUEIDENTIFIER NULL, [Balance] decimal(19,4) NULL);", text);
+        Assert.Contains("DECLARE @_out TABLE ([Balance] decimal(19,4) NULL);", text);
+    }
+
+    // A narrowed value return must read its one column as the entity reads it, and must not need the
+    // entity's other required members.
+    [Fact]
+    public void SqlServerValueReturnKeepsTheColumnReadAndRenamedProjectionColumns()
+    {
+        var result = RunGenerator("""
+            using System;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Inquiry;
+            using Inquiry.Entities;
+            using Inquiry.Stores;
+
+            namespace Demo;
+
+            public readonly struct Tick
+            {
+                public long Value { get; init; }
+            }
+
+            public sealed class TickConverter : IInquiryValueConverter<Tick, long>
+            {
+                public long ToProvider(Tick model) => model.Value;
+                public Tick FromProvider(long provider) => new() { Value = provider };
+            }
+
+            [InquiryTable("Ledger")]
+            public sealed class Ledger
+            {
+                [InquiryKey]
+                public Guid Id { get; set; }
+
+                [InquiryColumn("Notes")]
+                public required string Notes { get; set; }
+
+                [InquiryColumn("Ticks", Converter = typeof(TickConverter))]
+                public Tick Ticks { get; set; }
+
+                [InquiryColumn("SeenAt"), InquiryDateTimeKind(DateTimeKind.Utc)]
+                public DateTime? SeenAt { get; set; }
+            }
+
+            [InquiryProjection(typeof(Ledger))]
+            public sealed class LedgerSeen
+            {
+                [InquiryColumn("Id")]
+                public Guid Key { get; set; }
+
+                [InquiryColumn("SeenAt"), InquiryDateTimeKind(DateTimeKind.Utc)]
+                public DateTime? LastSeen { get; set; }
+            }
+
+            public partial class LedgerStore : InquiryStore<Ledger>
+            {
+                [InquiryUpdate]
+                [InquirySet("Ticks", "{Ticks} + 1")]
+                [InquiryWhere("Id")]
+                public partial Task<Tick?> AdvanceAsync(Guid id, CancellationToken cancellationToken = default);
+
+                [InquiryUpdate]
+                [InquiryWhere("Id")]
+                public partial Task<DateTime?> TouchAsync(DateTime? seenAt, Guid id, CancellationToken cancellationToken = default);
+
+                [InquiryUpdate]
+                [InquiryWhere("Id")]
+                public partial Task<LedgerSeen?> TouchSeenAsync(DateTime? seenAt, Guid id, CancellationToken cancellationToken = default);
+            }
+            """, dialect: "SqlServer", languageVersion: Microsoft.CodeAnalysis.CSharp.LanguageVersion.CSharp11);
+        var text = GeneratedStoreText(result, "LedgerStore.InquiryStore.g.cs");
+
+        AssertCompiles(result);
+        Assert.Contains("private const string _sqlUpdateWhere_AdvanceAsync = \"DECLARE @_out TABLE ([Ticks] BIGINT NULL); UPDATE [Ledger] SET [Ticks] = [Ticks] + 1 OUTPUT INSERTED.[Ticks] INTO @_out WHERE [Id] = @Id; SELECT [Ticks] FROM @_out\";", text);
+        Assert.Contains("private const string _sqlUpdateWhere_TouchAsync = \"DECLARE @_out TABLE ([SeenAt] DATETIME2(7) NULL); UPDATE [Ledger] SET [SeenAt] = @SeenAt OUTPUT INSERTED.[SeenAt] INTO @_out WHERE [Id] = @Id; SELECT [SeenAt] FROM @_out\";", text);
+        Assert.Contains("private const string _sqlUpdateWhere_TouchSeenAsync = \"DECLARE @_out TABLE ([Id] UNIQUEIDENTIFIER NULL, [SeenAt] DATETIME2(7) NULL); UPDATE [Ledger] SET [SeenAt] = @SeenAt OUTPUT INSERTED.[Id], INSERTED.[SeenAt] INTO @_out WHERE [Id] = @Id; SELECT [Id], [SeenAt] FROM @_out\";", text);
+        Assert.Contains("=> new(global::Inquiry.Entities.InquiryConverterCache<global::Demo.TickConverter>.Instance.FromProvider(reader.GetInt64(0)));", text);
+        Assert.Contains("=> new(reader.IsDBNull(0) ? (global::System.DateTime?)null : global::System.DateTime.SpecifyKind(reader.GetDateTime(0), global::System.DateTimeKind.Utc));", text);
     }
 
     [Fact]

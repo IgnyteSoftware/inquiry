@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A set-based `[InquiryUpdate]` that returns the value of the column it sets, such as `Task<int?>` or `Task<IReadOnlyList<int>>`, now reads only that column. Before, SQL Server copied every entity column into the `OUTPUT` table variable and the call built a whole entity to read one value, so a wide row with `varchar(max)` columns paid for all of them. SQL Server now declares and fills a one-column table variable, still with `OUTPUT ... INTO` so that tables with triggers work. PostgreSQL and SQLite return only that column from `RETURNING`, and Oracle selects only that column. Results do not change: the value passes through the same converter, provider type and `[InquiryDateTimeKind]` as before. Entity and projection returns generate the same SQL as before.
 - Package dependencies are updated: `Microsoft.Data.SqlClient` 8.0.0, `Npgsql` 10.0.4, `Oracle.ManagedDataAccess.Core` 23.26.401, `System.Configuration.ConfigurationManager` 11.0.0, and `System.Security.Cryptography.Pkcs` 10.0.15.
 
 ### Fixed

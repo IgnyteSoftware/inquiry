@@ -2534,7 +2534,7 @@ internal static class StoreProcessor
 
             if (method.Operation == StoreOperation.UpdateByPredicate && method.PredicateUpdateReturn != PredicateUpdateReturn.RowCount)
             {
-                // A value return reads the whole entity row so the entity materializer applies converters.
+                // A value return reads only the SET column, through that method's own materializer.
                 // A projection returns its own columns, described by the entity's column metadata:
                 // projection columns carry no store type, and SQL Server types its OUTPUT table from it.
                 var returningCtx = projectionMethods.TryGetValue(method.MemberName, out var returnedProjection)
@@ -2543,6 +2543,11 @@ internal static class StoreProcessor
                             string.Equals(entityColumn.ColumnName, column.ColumnName, StringComparison.OrdinalIgnoreCase)) ?? column)
                         .ToList()))
                     : ctx;
+                if (method.PredicateUpdateReturn == PredicateUpdateReturn.Scalar)
+                {
+                    returningCtx = new SqlBuildContext(sqlBuilder, entity.Schema, entity.TableName, ToColumnList(fieldColumns));
+                }
+
                 string setClause;
                 if (predicatePlan.StampBindings.Count > 0)
                 {
@@ -3108,6 +3113,23 @@ internal static class StoreProcessor
                     source.AppendLine();
                 }
 
+                // A set-based update that returns its value reads only the SET column. A box holds the
+                // value, because an entity with only that column set cannot satisfy required members.
+                string? valueBox = null;
+                if (method.Operation == StoreOperation.UpdateByPredicate && method.PredicateUpdateReturn == PredicateUpdateReturn.Scalar)
+                {
+                    var valueColumn = fieldColumns[0];
+                    var valueType = valueColumn.Type.IsNullable ? valueColumn.Type.NonNullableDisplayName + "?" : valueColumn.Type.DisplayName;
+                    valueBox = $"global::System.Runtime.CompilerServices.StrongBox<{valueType}>";
+                    subsetMaterializer = "__InquiryReadMaterializer_" + method.MemberName;
+                    source.AppendLine($"    private readonly struct {subsetMaterializer} : global::Inquiry.Materialization.IInquiryEntityMaterializer<{valueBox}>");
+                    source.AppendLine("    {");
+                    source.AppendLine($"        public {valueBox} Materialize(global::System.Data.Common.DbDataReader reader)");
+                    source.AppendLine($"            => new({MaterializerEmitter.ReadExpression(valueColumn.Type, 0, sqlBuilder, valueColumn.EnumAsString, valueColumn.Converter, dateTimeKind: valueColumn.DateTimeKind)});");
+                    source.AppendLine("    }");
+                    source.AppendLine();
+                }
+
                 var documentedMethod = method with
                 {
                     HasConcurrencyToken = entity.ConcurrencyToken is not null,
@@ -3116,7 +3138,7 @@ internal static class StoreProcessor
                 };
                 documentedMethods[method] = documentedMethod;
                 StoreOperationEmitter.Emit(source, documentedMethod, fieldColumns, predicatePlan, selectPlan, WithLoadedRelations(entity, method), relationChildEntities, relationJunctionEntities,
-                    sqlBuilder, baseSelectField, structMatOverride: subsetMaterializer, entities: entities, storeName: store.Name,
+                    sqlBuilder, baseSelectField, resultTypeOverride: valueBox, structMatOverride: subsetMaterializer, entities: entities, storeName: store.Name,
                     procedureTvpBindings: sprocTvpResolutions.TryGetValue(method, out var tvpBindings2) ? tvpBindings2 : null);
             }
         }
