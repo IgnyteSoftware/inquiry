@@ -148,6 +148,8 @@ that the new value is `NULL`. Return the entity or a projection when you need to
 
 Each provider reads the values in the statement that updates them. It reads only the columns of the
 result: every column for the entity, the projection's columns, or the one updated column for a value.
+A value is read as the entity reads that column, through its converter and `[InquiryDateTimeKind]`,
+but no entity is built. Code in the entity property's own `get` or `set` accessor does not run on it.
 
 | Provider | How the values are read |
 |---|---|
