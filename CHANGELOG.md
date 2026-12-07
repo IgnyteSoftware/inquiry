@@ -15,6 +15,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Package dependencies are updated: `Microsoft.Data.SqlClient` 8.0.0, `Npgsql` 10.0.4, `Oracle.ManagedDataAccess.Core` 23.26.401, `System.Configuration.ConfigurationManager` 11.0.0, and `System.Security.Cryptography.Pkcs` 10.0.15.
 
+### Fixed
+
+- `INQ104` now reports one relationship with a value converter on one key column only: on PostgreSQL, a `uuid` column joined to a text column, such as a `Guid` converted to `string` against a plain `Guid`. A PostgreSQL project that built before can see this new build error. The query failed when it ran, because PostgreSQL cannot compare the two types. To fix it, put the same converter on both key columns, or remove it from both. The check skips a pair where either column has an explicit `SqlType`. The other providers report nothing for this shape, and typed IDs converted to the plain key type stay valid on every provider.
+- `INQ124` is a new build warning for a relationship that joins an enum key column converted to its underlying type, such as `IInquiryValueConverter<Grade, int>`, to a column that stores the same enum with no converter. If the converter stores other numbers than the enum's own, the relation compiled and missed related rows. The generated code is unchanged. Put the same converter on both key columns, or remove it from both. A converter that keeps the enum's numbers joins correctly, so suppress the warning for it with `<NoWarn>` or `.globalconfig` severity. Projects that treat warnings as errors must fix or suppress it.
+
 ## [1.0.0-rc.2] - 2026-11-21
 
 ### Added

@@ -4023,7 +4023,7 @@ internal static class StoreProcessor
                         FindRelationColumn(junction, relation.JunctionParentForeignKeyProperty ?? string.Empty) is not null &&
                         JunctionForeignKeysPairWithChildKeys(junction, childEntity, relation.JunctionChildForeignKeyProperties) &&
                         DescribeJunctionTargetConflict(entity, relation, junction, childEntity) is null &&
-                        FindKeyStorageMismatch(entity, relation, childEntity, junction) is null;
+                        FindKeyStorageMismatch(entity, relation, childEntity, junction, sqlBuilder) is null;
                     if (!junctionOk)
                     {
                         return false;
@@ -4037,7 +4037,7 @@ internal static class StoreProcessor
                     : FindRelationColumn(entity, relation.ForeignKeyProperty) is not null;
 
                 if (!ownerHasFk || childEntity.Keys.Count > 1 ||
-                    FindKeyStorageMismatch(entity, relation, childEntity, junction: null) is not null)
+                    FindKeyStorageMismatch(entity, relation, childEntity, junction: null, sqlBuilder) is not null)
                 {
                     return false;
                 }
@@ -5449,60 +5449,88 @@ internal static class StoreProcessor
     /// supported in 1.0, so two different converters are rejected rather than reconciled.
     /// </remarks>
     internal static RelationKeyPair? FindKeyStorageMismatch(
+        EntityData entity, RelationData relation, EntityData child, EntityData? junction, SqlBuilder sqlBuilder)
+        => RelationKeyPairs(entity, relation, child, junction)
+            .FirstOrDefault(pair => !KeyStorageMatches(pair.ForeignKey, pair.Key, sqlBuilder));
+
+    /// <summary>
+    /// Returns the first foreign-key/key pair where one column converts an enum to its underlying type
+    /// and the other stores the same enum with no converter, or <see langword="null"/>.
+    /// </summary>
+    /// <remarks>
+    /// The converter's signature does not show if it changes the stored numbers. If it does, the join
+    /// misses rows. If it only validates the value, the join works. So this is a warning (INQ124),
+    /// and the relation is still generated.
+    /// </remarks>
+    internal static RelationKeyPair? FindOneSidedEnumConverter(
+        EntityData entity, RelationData relation, EntityData child, EntityData? junction)
+        => RelationKeyPairs(entity, relation, child, junction).FirstOrDefault(static pair =>
+        {
+            var converted = pair.ForeignKey.Converter is not null ? pair.ForeignKey : pair.Key;
+            var plain = pair.ForeignKey.Converter is not null ? pair.Key : pair.ForeignKey;
+            return converted.Converter is { } converter && plain.Converter is null &&
+                plain.Type.IsEnum && !plain.EnumAsString &&
+                string.Equals(plain.Type.NonNullableDisplayName, converted.Type.NonNullableDisplayName, StringComparison.Ordinal) &&
+                converter.ProviderSpecialType == plain.Type.EnumUnderlyingSpecialType;
+        });
+
+    private static IEnumerable<RelationKeyPair> RelationKeyPairs(
         EntityData entity, RelationData relation, EntityData child, EntityData? junction)
     {
         if (relation.IsManyToMany)
         {
             if (junction is null)
             {
-                return null;
+                yield break;
             }
 
             if (entity.Keys.Count == 1 &&
-                FindRelationColumn(junction, relation.JunctionParentForeignKeyProperty ?? string.Empty) is { } parentForeignKey &&
-                !KeyStorageMatches(parentForeignKey, entity.Keys[0]))
+                FindRelationColumn(junction, relation.JunctionParentForeignKeyProperty ?? string.Empty) is { } parentForeignKey)
             {
-                return new RelationKeyPair(junction, parentForeignKey, entity, entity.Keys[0]);
+                yield return new RelationKeyPair(junction, parentForeignKey, entity, entity.Keys[0]);
             }
 
             var names = relation.JunctionChildForeignKeyProperties;
             for (var i = 0; i < names.Count && i < child.Keys.Count; i++)
             {
-                if (FindRelationColumn(junction, names[i]) is { } childForeignKey &&
-                    !KeyStorageMatches(childForeignKey, child.Keys[i]))
+                if (FindRelationColumn(junction, names[i]) is { } childForeignKey)
                 {
-                    return new RelationKeyPair(junction, childForeignKey, child, child.Keys[i]);
+                    yield return new RelationKeyPair(junction, childForeignKey, child, child.Keys[i]);
                 }
             }
 
-            return null;
+            yield break;
         }
 
         var foreignKeyOwner = relation.IsCollection ? child : entity;
         var keyOwner = relation.IsCollection ? entity : child;
         if (keyOwner.Keys.Count == 1 &&
-            FindRelationColumn(foreignKeyOwner, relation.ForeignKeyProperty) is { } foreignKey &&
-            !KeyStorageMatches(foreignKey, keyOwner.Keys[0]))
+            FindRelationColumn(foreignKeyOwner, relation.ForeignKeyProperty) is { } foreignKey)
         {
-            return new RelationKeyPair(foreignKeyOwner, foreignKey, keyOwner, keyOwner.Keys[0]);
+            yield return new RelationKeyPair(foreignKeyOwner, foreignKey, keyOwner, keyOwner.Keys[0]);
         }
-
-        return null;
     }
 
     /// <remarks>
-    /// Only certain mismatches are rejected. A converter on one side only is not judged: whether its
-    /// provider value equals the other column's native value depends on the provider (a Guid converted to
-    /// text matches a native Guid on SQLite, for example), and typed IDs rely on it.
+    /// Only certain mismatches are rejected. A converter on one side only is valid when its provider
+    /// value equals the other column's stored value, and typed IDs rely on that. Whether a Guid converted
+    /// to text equals a native Guid depends on the provider, so the dialect decides.
     /// </remarks>
-    private static bool KeyStorageMatches(ColumnData foreignKey, ColumnData key)
+    private static bool KeyStorageMatches(ColumnData foreignKey, ColumnData key, SqlBuilder sqlBuilder)
     {
         if (foreignKey.Converter is { } foreignKeyConverter && key.Converter is { } keyConverter)
         {
             return string.Equals(foreignKeyConverter.ConverterTypeDisplay, keyConverter.ConverterTypeDisplay, StringComparison.Ordinal);
         }
 
-        if (foreignKey.Converter is not null || key.Converter is not null || foreignKey.EnumAsString == key.EnumAsString)
+        if (foreignKey.Converter is not null || key.Converter is not null)
+        {
+            // An explicit SqlType replaces the dialect's column type, so the stored type is not known.
+            return !string.IsNullOrEmpty(foreignKey.SqlType) || !string.IsNullOrEmpty(key.SqlType) ||
+                !sqlBuilder.KeyTypesNeverMatch(foreignKey.TypeClass, key.TypeClass);
+        }
+
+        if (foreignKey.EnumAsString == key.EnumAsString)
         {
             return true;
         }
