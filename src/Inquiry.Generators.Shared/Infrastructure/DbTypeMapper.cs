@@ -97,8 +97,8 @@ internal static class DbTypeMapper
         // DateTime2, not DateTime: an explicit DbType is emitted on every mapped parameter even when
         // prepared statements are off, and SqlClient maps DbType.DateTime to the legacy `datetime`
         // SQL type (range 1753+, ~3.33ms precision) which can truncate/throw against modern
-        // `datetime2` columns. DbType.DateTime2 round-trips both legacy `datetime` and `datetime2`
-        // and is the modern default; other providers (Npgsql/SQLite/MySQL) treat them equivalently.
+        // `datetime2` columns. DbType.DateTime2 also maps to PostgreSQL `timestamp` in Npgsql
+        // (whereas DbType.DateTime maps to `timestamptz`); SQLite and MySQL treat them equivalently.
         SpecialType.System_DateTime => "global::System.Data.DbType.DateTime2",
         _ => null,
     };
