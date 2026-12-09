@@ -3486,7 +3486,8 @@ internal static class StoreProcessor
     private static bool TryValidateQueryBinding(EmissionCollector context, StoreMethodData method, SqlBuilder sqlBuilder)
     {
         var sql = method.QuerySql!;
-        var tokens = HandwrittenSql.FindBindTokens(sql, sqlBuilder.HandwrittenSqlSyntax);
+        var scan = HandwrittenSql.Scan(sql, sqlBuilder.HandwrittenSqlSyntax);
+        var tokens = scan.BindTokens;
         var parameterNames = method.Parameters.AsImmutableArray()
             .Where(static parameter => !parameter.IsCancellationToken)
             .Select(static parameter => parameter.Name)
@@ -3498,6 +3499,23 @@ internal static class StoreProcessor
         {
             context.ReportDiagnostic(Diagnostic.Create(InquiryDiagnosticDescriptors.QueryInvalid, method.Location?.ToLocation(), method.Name, "[InquiryQuery]", reason));
             valid = false;
+        }
+
+        HashSet<string>? conflictingParameters = null;
+        if (scan.DeclaredVariables.Count > 0 && parameterNames.Count > 0)
+        {
+            foreach (var variable in scan.DeclaredVariables)
+            {
+                foreach (var parameterName in parameterNames.Where(name => string.Equals(variable.Name, name, StringComparison.OrdinalIgnoreCase)))
+                {
+                    conflictingParameters ??= new HashSet<string>(StringComparer.Ordinal);
+                    if (conflictingParameters.Add(parameterName))
+                    {
+                        var rawVariable = sql.Substring(variable.Start, variable.Length);
+                        Report($"the SQL declares local variable '{rawVariable}', which conflicts with method parameter '{parameterName}'. Rename either the SQL variable or the method parameter.");
+                    }
+                }
+            }
         }
 
         var unknown = tokens
@@ -3513,7 +3531,9 @@ internal static class StoreProcessor
             Report($"the SQL names {string.Join(", ", unknown)}, which match no method parameter. Names match exactly, including case. {declared}");
         }
 
-        var unused = parameterNames.Where(name => !usedNames.Contains(name)).ToList();
+        var unused = parameterNames
+            .Where(name => !usedNames.Contains(name) && !(conflictingParameters?.Contains(name) ?? false))
+            .ToList();
         if (unused.Count > 0)
         {
             Report($"the SQL does not use {string.Join(", ", unused.Select(static name => "'" + name + "'"))}. Reference each parameter as @name in the SQL, or remove it.");

@@ -167,6 +167,28 @@ public sealed class ResultColumnAnalyzerTests
     }
 
     [Fact]
+    public async Task InquiryQueryWithSqlServerDeclareChecksResultColumns()
+    {
+        var diagnostics = await AnalyzeAsync(""""
+            [Inquiry.Stores.InquiryQuery("DECLARE @cutoff datetime2 = @since; SELECT [member_key] FROM [Members] WHERE [created] >= @cutoff")]
+            public Task<IReadOnlyList<Member>> MissingColumnAsync(DateTime since, System.Threading.CancellationToken ct) => throw null!;
+
+            [Inquiry.Stores.InquiryQuery("DECLARE @id int = 1, @live bit = CASE WHEN EXISTS (SELECT 1 FROM [Members]) THEN 1 ELSE 0 END\nSELECT [member_key], [email_address] FROM [Members] WHERE @live = 1")]
+            public Task<IReadOnlyList<Member>> MatchingColumnsAsync(System.Threading.CancellationToken ct) => throw null!;
+
+            [Inquiry.Stores.InquiryQuery("DECLARE @Matched TABLE (Id int); INSERT INTO @Matched SELECT 1; SELECT [member_key] FROM @Matched")]
+            public Task<IReadOnlyList<Member>> MultiStatementBatchAsync(System.Threading.CancellationToken ct) => throw null!;
+
+            [Inquiry.Stores.InquiryQuery("DECLARE c CURSOR FOR SELECT [member_key] FROM [Members]")]
+            public Task<IReadOnlyList<Member>> CursorDeclareAsync(System.Threading.CancellationToken ct) => throw null!;
+            """");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("INQ120", diagnostic.Id);
+        Assert.Contains("no column named 'email_address' for property 'Email'", Message(diagnostic), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task InquiryQueryMethodsWithMatchingColumnsOrNoRowTypeReportNothing()
     {
         var diagnostics = await AnalyzeAsync(""""
@@ -181,6 +203,22 @@ public sealed class ResultColumnAnalyzerTests
             """");
 
         Assert.Empty(diagnostics);
+    }
+
+    [Fact]
+    public async Task InquiryQueryMethodsWithCollectionParametersStillCheckResultColumns()
+    {
+        var diagnostics = await AnalyzeAsync(""""
+            [Inquiry.Stores.InquiryQuery("SELECT [member_key] FROM [Members] WHERE [member_key] IN (@keys)")]
+            public Task<IReadOnlyList<Member>> MissingEmailAsync(IReadOnlyList<Guid> keys, System.Threading.CancellationToken ct) => throw null!;
+
+            [Inquiry.Stores.InquiryQuery("SELECT [member_key], [email_address] FROM [Members] WHERE [member_key] IN (@keys)")]
+            public Task<IReadOnlyList<Member>> CompleteAsync(IReadOnlyList<Guid> keys, System.Threading.CancellationToken ct) => throw null!;
+            """");
+
+        var diagnostic = Assert.Single(diagnostics);
+        Assert.Equal("INQ120", diagnostic.Id);
+        Assert.Contains("no column named 'email_address' for property 'Email'", Message(diagnostic), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -427,6 +465,19 @@ public sealed class ResultColumnAnalyzerTests
 
         var diagnostic = Assert.Single(diagnostics);
         Assert.Contains("has 2 columns named 'Count' for property 'Count'", Message(diagnostic), StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("DECLARE @#var int = 1; SELECT [CheckIns] FROM [Claims]")]
+    [InlineData("DECLARE @$flag int = 1, @1var int = 2; SELECT [CheckIns] FROM [Claims]")]
+    [InlineData("DECLARE @foo@bar int = 1; SELECT [CheckIns] FROM [Claims]")]
+    public async Task SqlServerDeclareWithSpecialVariableNamesStillValidatesResultColumns(string sql)
+    {
+        var diagnostics = await AnalyzeAsync(
+            $$"""public Task<CheckInCounts?> Run() => _inquiry.QuerySingleOrDefaultAsync<CheckInCounts>(new InquiryCommand("{{sql}}"));""",
+            dialect: "SqlServer");
+
+        Assert.Equal(["CheckOuts"], Properties(diagnostics));
     }
 
     private static string[] Properties(ImmutableArray<Diagnostic> diagnostics)

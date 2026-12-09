@@ -36,10 +36,18 @@ internal sealed class HandwrittenSqlSyntax
 
     /// <summary>Oracle <c>q'[…]'</c> and <c>nq'[…]'</c> alternative-quote strings.</summary>
     public bool OracleQuotedStrings { get; init; }
+
+    /// <summary>T-SQL <c>DECLARE @name …</c> introduces local scalar and table variables in batch scope.</summary>
+    public bool TsqlDeclareVariables { get; init; }
 }
 
 /// <summary>One named parameter in handwritten SQL. <see cref="Start"/> is the index of its prefix.</summary>
 internal readonly record struct SqlBindToken(int Start, int Length, string Name);
+
+/// <summary>Result of scanning handwritten SQL for bind parameters and dialect-local variables.</summary>
+internal readonly record struct HandwrittenSqlScan(
+    List<SqlBindToken> BindTokens,
+    List<SqlBindToken> DeclaredVariables);
 
 /// <summary>
 /// Finds and rewrites the named parameters of <c>[InquiryQuery]</c> SQL. The scan skips string
@@ -48,74 +56,91 @@ internal readonly record struct SqlBindToken(int Start, int Length, string Name)
 /// </summary>
 internal static class HandwrittenSql
 {
+    private static readonly List<SqlBindToken> _emptyTokens = [];
+
+    private static readonly HashSet<string> _tsqlStatementStarters = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "SELECT", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE", "DECLARE", "SET",
+        "IF", "ELSE", "BEGIN", "WHILE", "BREAK", "CONTINUE", "RETURN",
+        "EXEC", "EXECUTE", "PRINT", "RAISERROR", "THROW",
+        "COMMIT", "ROLLBACK", "SAVE", "TRUNCATE",
+        "CREATE", "ALTER", "DROP", "GRANT", "REVOKE", "DENY",
+        "USE", "GOTO", "WAITFOR", "OPEN", "FETCH", "CLOSE", "DEALLOCATE",
+    };
+
     public static List<SqlBindToken> FindBindTokens(string sql, HandwrittenSqlSyntax syntax)
+        => Scan(sql, syntax).BindTokens;
+
+    public static HandwrittenSqlScan Scan(string sql, HandwrittenSqlSyntax syntax)
     {
         var tokens = new List<SqlBindToken>();
+        List<SqlBindToken>? declared = null;
         var i = 0;
+        var afterDot = false;
         while (i < sql.Length)
         {
-            var c = sql[i];
-            var next = i + 1 < sql.Length ? sql[i + 1] : '\0';
+            if (TrySkipComment(sql, i, syntax, out var afterComment))
+            {
+                i = afterComment;
+                continue;
+            }
 
-            if ((c == '-' && next == '-' && (!syntax.DashCommentNeedsSpace || i + 2 >= sql.Length || char.IsWhiteSpace(sql[i + 2]) || char.IsControl(sql[i + 2])))
-                || (c == '#' && syntax.HashComments))
+            if (TrySkipLiteralOrQuotedIdentifier(sql, i, syntax, out var afterLiteral))
             {
-                i = SkipLine(sql, i);
+                i = afterLiteral;
+                afterDot = false;
+                continue;
             }
-            else if (c == '/' && next == '*')
+
+            var c = sql[i];
+            if (char.IsWhiteSpace(c))
             {
-                i = SkipBlockComment(sql, i, syntax.NestedBlockComments);
+                i++;
+                continue;
             }
-            else if (c == '\'')
+
+            if (syntax.TsqlDeclareVariables && !afterDot && TryMatchWord(sql, i, "DECLARE", syntax, out var afterDeclare))
             {
-                i = SkipQuoted(sql, i, '\'', syntax.BackslashEscapes);
-            }
-            else if (c == '"')
-            {
-                i = SkipQuoted(sql, i, '"', syntax.BackslashEscapes);
-            }
-            else if (c == '[' && syntax.BracketIdentifiers)
-            {
-                i = SkipQuoted(sql, i, ']', backslashEscapes: false);
-            }
-            else if (c == '`' && syntax.BacktickIdentifiers)
-            {
-                i = SkipQuoted(sql, i, '`', backslashEscapes: false);
-            }
-            else if (syntax.PostgreSqlLiterals && (c is 'E' or 'e') && next == '\'' && !PrecededByWord(sql, i))
-            {
-                i = SkipQuoted(sql, i + 1, '\'', backslashEscapes: true);
-            }
-            else if (syntax.PostgreSqlLiterals && c == '$' && !PrecededByWord(sql, i) && TrySkipDollarQuoted(sql, i, out var afterDollar))
-            {
-                i = afterDollar;
-            }
-            else if (syntax.OracleQuotedStrings && (c is 'q' or 'Q') && next == '\'' && !PrecededByWord(sql, i) && i + 2 < sql.Length)
-            {
-                i = SkipOracleQuoted(sql, i);
-            }
-            else if (syntax.OracleQuotedStrings && (c is 'n' or 'N') && (next is 'q' or 'Q') && i + 3 < sql.Length && sql[i + 2] == '\'' && !PrecededByWord(sql, i))
-            {
-                i = SkipOracleQuoted(sql, i + 1);
-            }
-            else if (syntax.BindPrefixes.IndexOf(c) >= 0 && IsBindStart(sql, i, c))
-            {
-                var end = i + 1;
-                while (end < sql.Length && IsNamePart(sql[end]))
+                var afterTrivia = SkipTrivia(sql, afterDeclare, syntax);
+                if (afterTrivia < sql.Length && sql[afterTrivia] == '@' && IsBindStart(sql, afterTrivia, '@', syntax))
                 {
-                    end++;
+                    declared ??= new List<SqlBindToken>();
+                    i = ScanTsqlDeclare(sql, afterTrivia, syntax, tokens, declared);
+                    afterDot = false;
+                    continue;
                 }
 
-                tokens.Add(new SqlBindToken(i, end - i, sql.Substring(i + 1, end - i - 1)));
-                i = end;
+                i = afterDeclare;
+                afterDot = false;
+                continue;
+            }
+
+            if (syntax.BindPrefixes.IndexOf(c) >= 0 && IsBindStart(sql, i, c, syntax))
+            {
+                tokens.Add(ReadBindToken(sql, i, syntax, out i));
+                afterDot = false;
+            }
+            else if (IsNameStart(c))
+            {
+                i = ReadWordEnd(sql, i, syntax);
+                afterDot = false;
             }
             else
             {
+                afterDot = c == '.';
                 i++;
             }
         }
 
-        return tokens;
+        if (declared is null || declared.Count == 0)
+        {
+            return new HandwrittenSqlScan(tokens, _emptyTokens);
+        }
+
+        var declaredNames = new HashSet<string>(declared.Select(static variable => variable.Name), StringComparer.OrdinalIgnoreCase);
+        var bindTokens = tokens.Where(token => !declaredNames.Contains(token.Name)).ToList();
+
+        return new HandwrittenSqlScan(bindTokens, declared);
     }
 
     /// <summary>Replaces each token with the dialect's parameter text for its name.</summary>
@@ -134,15 +159,455 @@ internal static class HandwrittenSql
         return builder.ToString();
     }
 
+    private static bool TrySkipComment(string sql, int i, HandwrittenSqlSyntax syntax, out int end)
+    {
+        var c = sql[i];
+        var next = i + 1 < sql.Length ? sql[i + 1] : '\0';
+        if ((c == '-' && next == '-' && (!syntax.DashCommentNeedsSpace || i + 2 >= sql.Length || char.IsWhiteSpace(sql[i + 2]) || char.IsControl(sql[i + 2])))
+            || (c == '#' && syntax.HashComments))
+        {
+            end = SkipLine(sql, i);
+            return true;
+        }
+
+        if (c == '/' && next == '*')
+        {
+            end = SkipBlockComment(sql, i, syntax.NestedBlockComments);
+            return true;
+        }
+
+        end = i;
+        return false;
+    }
+
+    private static bool TrySkipLiteralOrQuotedIdentifier(string sql, int i, HandwrittenSqlSyntax syntax, out int end)
+    {
+        var c = sql[i];
+        var next = i + 1 < sql.Length ? sql[i + 1] : '\0';
+        if (c == '\'')
+        {
+            end = SkipQuoted(sql, i, '\'', syntax.BackslashEscapes);
+            return true;
+        }
+
+        if (c == '"')
+        {
+            end = SkipQuoted(sql, i, '"', syntax.BackslashEscapes);
+            return true;
+        }
+
+        if (c == '[' && syntax.BracketIdentifiers)
+        {
+            end = SkipQuoted(sql, i, ']', backslashEscapes: false);
+            return true;
+        }
+
+        if (c == '`' && syntax.BacktickIdentifiers)
+        {
+            end = SkipQuoted(sql, i, '`', backslashEscapes: false);
+            return true;
+        }
+
+        if (syntax.PostgreSqlLiterals && (c is 'E' or 'e') && next == '\'' && !PrecededByWord(sql, i))
+        {
+            end = SkipQuoted(sql, i + 1, '\'', backslashEscapes: true);
+            return true;
+        }
+
+        if (syntax.PostgreSqlLiterals && c == '$' && !PrecededByWord(sql, i) && TrySkipDollarQuoted(sql, i, out end))
+        {
+            return true;
+        }
+
+        if (syntax.OracleQuotedStrings && (c is 'q' or 'Q') && next == '\'' && !PrecededByWord(sql, i) && i + 2 < sql.Length)
+        {
+            end = SkipOracleQuoted(sql, i);
+            return true;
+        }
+
+        if (syntax.OracleQuotedStrings && (c is 'n' or 'N') && (next is 'q' or 'Q') && i + 3 < sql.Length && sql[i + 2] == '\'' && !PrecededByWord(sql, i))
+        {
+            end = SkipOracleQuoted(sql, i + 1);
+            return true;
+        }
+
+        end = i;
+        return false;
+    }
+
+    private static SqlBindToken ReadBindToken(string sql, int start, HandwrittenSqlSyntax syntax, out int end)
+    {
+        end = start + 1;
+        while (end < sql.Length && IsBindNamePart(sql[end], syntax))
+        {
+            end++;
+        }
+
+        return new SqlBindToken(start, end - start, sql.Substring(start + 1, end - start - 1));
+    }
+
+    private static int SkipTrivia(string sql, int i, HandwrittenSqlSyntax syntax)
+    {
+        while (i < sql.Length)
+        {
+            if (char.IsWhiteSpace(sql[i]))
+            {
+                i++;
+            }
+            else if (TrySkipComment(sql, i, syntax, out var afterComment))
+            {
+                i = afterComment;
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return i;
+    }
+
+    private static bool TryMatchWord(string sql, int i, string word, HandwrittenSqlSyntax syntax, out int end)
+    {
+        end = i + word.Length;
+        if (end > sql.Length || PrecededByWord(sql, i))
+        {
+            return false;
+        }
+
+        if (end < sql.Length && IsWordPart(sql[end], syntax))
+        {
+            return false;
+        }
+
+        return string.Compare(sql, i, word, 0, word.Length, StringComparison.OrdinalIgnoreCase) == 0;
+    }
+
+    private static int ReadWordEnd(string sql, int i, HandwrittenSqlSyntax syntax)
+    {
+        var end = i + 1;
+        while (end < sql.Length && IsWordPart(sql[end], syntax))
+        {
+            end++;
+        }
+
+        return end;
+    }
+
+    private static bool IsWordPart(char c, HandwrittenSqlSyntax syntax)
+        => IsNamePart(c) || c == '$' || (c == '#' && !syntax.HashComments);
+
+    // Scans one T-SQL DECLARE statement starting at its first @variable token. Declared names go into
+    // both `declared` and `allTokens`; any @name referenced inside an initializer goes only into
+    // `allTokens` so method parameters remain bind tokens while local variables are filtered out.
+    private static int ScanTsqlDeclare(
+        string sql,
+        int i,
+        HandwrittenSqlSyntax syntax,
+        List<SqlBindToken> allTokens,
+        List<SqlBindToken> declared)
+    {
+        while (i < sql.Length)
+        {
+            if (sql[i] != '@' || !IsBindStart(sql, i, '@', syntax))
+            {
+                return i;
+            }
+
+            var variable = ReadBindToken(sql, i, syntax, out i);
+            declared.Add(variable);
+            allTokens.Add(variable);
+
+            i = SkipTrivia(sql, i, syntax);
+            if (TryMatchWord(sql, i, "AS", syntax, out var afterAs))
+            {
+                i = SkipTrivia(sql, afterAs, syntax);
+            }
+
+            i = SkipTsqlType(sql, i, syntax, allTokens);
+            i = SkipTrivia(sql, i, syntax);
+
+            if (i < sql.Length && sql[i] == '=')
+            {
+                i = ScanTsqlInitializer(sql, i + 1, syntax, allTokens);
+                i = SkipTrivia(sql, i, syntax);
+            }
+
+            if (i < sql.Length && sql[i] == ',')
+            {
+                var afterComma = SkipTrivia(sql, i + 1, syntax);
+                if (afterComma < sql.Length && sql[afterComma] == '@' && IsBindStart(sql, afterComma, '@', syntax))
+                {
+                    i = afterComma;
+                    continue;
+                }
+            }
+
+            if (i < sql.Length && sql[i] == ';')
+            {
+                i++;
+            }
+
+            return i;
+        }
+
+        return i;
+    }
+
+    private static int SkipTsqlType(string sql, int i, HandwrittenSqlSyntax syntax, List<SqlBindToken> allTokens)
+    {
+        if (i >= sql.Length)
+        {
+            return i;
+        }
+
+        string? firstWord = null;
+        if (sql[i] == '[' && syntax.BracketIdentifiers)
+        {
+            i = SkipQuoted(sql, i, ']', backslashEscapes: false);
+        }
+        else if (sql[i] == '"')
+        {
+            i = SkipQuoted(sql, i, '"', backslashEscapes: false);
+        }
+        else if (IsNameStart(sql[i]))
+        {
+            var end = ReadWordEnd(sql, i, syntax);
+            firstWord = sql.Substring(i, end - i);
+            i = end;
+        }
+        else
+        {
+            return i;
+        }
+
+        var afterFirst = SkipTrivia(sql, i, syntax);
+        if (afterFirst < sql.Length && sql[afterFirst] == '.')
+        {
+            i = SkipTrivia(sql, afterFirst + 1, syntax);
+            if (i < sql.Length && sql[i] == '[' && syntax.BracketIdentifiers)
+            {
+                i = SkipQuoted(sql, i, ']', backslashEscapes: false);
+            }
+            else if (i < sql.Length && sql[i] == '"')
+            {
+                i = SkipQuoted(sql, i, '"', backslashEscapes: false);
+            }
+            else if (i < sql.Length && IsNameStart(sql[i]))
+            {
+                i = ReadWordEnd(sql, i, syntax);
+            }
+        }
+        else if (firstWord is not null)
+        {
+            i = SkipTsqlMultiWordTypeTail(sql, firstWord, i, syntax);
+        }
+
+        var afterType = SkipTrivia(sql, i, syntax);
+        if (afterType < sql.Length && sql[afterType] == '(')
+        {
+            i = ScanBalancedParens(sql, afterType, syntax, allTokens);
+        }
+
+        return i;
+    }
+
+    private static int SkipTsqlMultiWordTypeTail(string sql, string firstWord, int i, HandwrittenSqlSyntax syntax)
+    {
+        var next = SkipTrivia(sql, i, syntax);
+        if (firstWord.Equals("DOUBLE", StringComparison.OrdinalIgnoreCase) &&
+            TryMatchWord(sql, next, "PRECISION", syntax, out var afterPrecision))
+        {
+            return afterPrecision;
+        }
+
+        if ((firstWord.Equals("CHAR", StringComparison.OrdinalIgnoreCase) ||
+             firstWord.Equals("CHARACTER", StringComparison.OrdinalIgnoreCase) ||
+             firstWord.Equals("BINARY", StringComparison.OrdinalIgnoreCase)) &&
+            TryMatchWord(sql, next, "VARYING", syntax, out var afterVarying))
+        {
+            return afterVarying;
+        }
+
+        if (firstWord.Equals("NATIONAL", StringComparison.OrdinalIgnoreCase))
+        {
+            if (TryMatchWord(sql, next, "TEXT", syntax, out var afterText))
+            {
+                return afterText;
+            }
+
+            if (TryMatchWord(sql, next, "CHARACTER", syntax, out var afterChar) ||
+                TryMatchWord(sql, next, "CHAR", syntax, out afterChar))
+            {
+                var afterCharTrivia = SkipTrivia(sql, afterChar, syntax);
+                return TryMatchWord(sql, afterCharTrivia, "VARYING", syntax, out var afterNatVarying)
+                    ? afterNatVarying
+                    : afterChar;
+            }
+        }
+
+        return i;
+    }
+
+    private static int ScanBalancedParens(string sql, int i, HandwrittenSqlSyntax syntax, List<SqlBindToken> allTokens)
+    {
+        var depth = 0;
+        while (i < sql.Length)
+        {
+            if (TrySkipComment(sql, i, syntax, out var afterComment))
+            {
+                i = afterComment;
+                continue;
+            }
+
+            if (TrySkipLiteralOrQuotedIdentifier(sql, i, syntax, out var afterLiteral))
+            {
+                i = afterLiteral;
+                continue;
+            }
+
+            var c = sql[i];
+            if (c == '(')
+            {
+                depth++;
+                i++;
+            }
+            else if (c == ')')
+            {
+                i++;
+                if (--depth <= 0)
+                {
+                    return i;
+                }
+            }
+            else if (syntax.BindPrefixes.IndexOf(c) >= 0 && IsBindStart(sql, i, c, syntax))
+            {
+                allTokens.Add(ReadBindToken(sql, i, syntax, out i));
+            }
+            else
+            {
+                i++;
+            }
+        }
+
+        return i;
+    }
+
+    // Scans a DECLARE initializer expression until a top-level comma, semicolon, unmatched closing
+    // delimiter or T-SQL statement starter, collecting any @name references inside it.
+    private static int ScanTsqlInitializer(string sql, int i, HandwrittenSqlSyntax syntax, List<SqlBindToken> allTokens)
+    {
+        var parenDepth = 0;
+        var caseDepth = 0;
+        var afterDot = false;
+
+        while (i < sql.Length)
+        {
+            if (TrySkipComment(sql, i, syntax, out var afterComment))
+            {
+                i = afterComment;
+                continue;
+            }
+
+            if (TrySkipLiteralOrQuotedIdentifier(sql, i, syntax, out var afterLiteral))
+            {
+                i = afterLiteral;
+                afterDot = false;
+                continue;
+            }
+
+            var c = sql[i];
+            if (char.IsWhiteSpace(c))
+            {
+                i++;
+                continue;
+            }
+
+            if (c == '(')
+            {
+                parenDepth++;
+                afterDot = false;
+                i++;
+                continue;
+            }
+
+            if (c == ')')
+            {
+                if (parenDepth == 0)
+                {
+                    return i;
+                }
+
+                parenDepth--;
+                afterDot = false;
+                i++;
+                continue;
+            }
+
+            if (parenDepth == 0 && caseDepth == 0 && (c == ';' || c == ','))
+            {
+                return i;
+            }
+
+            if (syntax.BindPrefixes.IndexOf(c) >= 0 && IsBindStart(sql, i, c, syntax))
+            {
+                allTokens.Add(ReadBindToken(sql, i, syntax, out i));
+                afterDot = false;
+                continue;
+            }
+
+            if (IsNameStart(c))
+            {
+                var end = ReadWordEnd(sql, i, syntax);
+                if (parenDepth == 0 && !afterDot)
+                {
+                    var word = sql.Substring(i, end - i);
+                    if (word.Equals("CASE", StringComparison.OrdinalIgnoreCase))
+                    {
+                        caseDepth++;
+                    }
+                    else if (word.Equals("END", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (caseDepth == 0)
+                        {
+                            return i;
+                        }
+
+                        caseDepth--;
+                    }
+                    else if (caseDepth == 0 && _tsqlStatementStarters.Contains(word))
+                    {
+                        return i;
+                    }
+                }
+
+                i = end;
+                afterDot = false;
+                continue;
+            }
+
+            afterDot = c == '.';
+            i++;
+        }
+
+        return i;
+    }
+
     // A second prefix is never a parameter, so SQL Server @@ROWCOUNT and x::int stay as written. An @
     // or $ after a word or a closing identifier quote is not one either: Oracle table@dblink and
     // "Order Details"@dblink, and SQLite names that contain $. A colon starts a bind even after a
     // word, as in SQLite SELECT:id, because neither dialect that accepts it uses it inside names.
-    private static bool IsBindStart(string sql, int index, char prefix)
+    private static bool IsBindStart(string sql, int index, char prefix, HandwrittenSqlSyntax syntax)
         => index + 1 < sql.Length
-            && IsNameStart(sql[index + 1])
+            && IsBindNameStart(sql[index + 1], prefix, syntax)
             && (index == 0 || sql[index - 1] != prefix)
             && (prefix == ':' || (!PrecededByWord(sql, index) && (index == 0 || sql[index - 1] is not ('"' or ']' or '`'))));
+
+    private static bool IsBindNameStart(char c, char prefix, HandwrittenSqlSyntax syntax)
+        => IsNameStart(c) || (syntax.TsqlDeclareVariables && prefix == '@' && (c is '#' or '$' || char.IsDigit(c)));
+
+    private static bool IsBindNamePart(char c, HandwrittenSqlSyntax syntax)
+        => IsNamePart(c) || (syntax.TsqlDeclareVariables && c is '$' or '#' or '@');
 
     private static bool PrecededByWord(string sql, int index)
         => index > 0 && (IsNamePart(sql[index - 1]) || sql[index - 1] is '$' or '#');

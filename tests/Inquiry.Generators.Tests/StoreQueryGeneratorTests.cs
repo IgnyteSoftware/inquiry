@@ -1,5 +1,7 @@
+using System.Collections.Immutable;
 using System.Globalization;
 using Microsoft.CodeAnalysis;
+using Microsoft.CodeAnalysis.Diagnostics;
 
 namespace Inquiry.Generators.Tests;
 
@@ -415,5 +417,214 @@ public sealed partial class InquiryGeneratorTests
 
         var result = RunGenerator(source, dialect: dialect);
         AssertNoErrors(result);
+    }
+
+    [Fact]
+    public void Query_SqlServerAllowsScalarDeclareAndCaseInsensitiveReferences()
+    {
+        var source = QueryHeader + """
+                [InquiryQuery("DECLARE @Total int = 0; SELECT @total = COUNT(*) FROM [Activity] WHERE [TMemberKey] = @memberKey; SELECT @TOTAL")]
+                public partial Task<int> CountAsync(int memberKey, CancellationToken cancellationToken = default);
+
+                [InquiryQuery("declare @offset AS int = @seed\nSELECT @OFFSET + [TMemberKey] FROM [Activity]")]
+                public partial Task<int> OffsetAsync(int seed, CancellationToken cancellationToken = default);
+            }
+            """;
+
+        var result = RunGenerator(source, dialect: "SqlServer");
+        AssertNoErrors(result);
+        var text = GetActivityStore(result);
+
+        Assert.Contains("DECLARE @Total int = 0; SELECT @total = COUNT(*) FROM [Activity] WHERE [TMemberKey] = @memberKey; SELECT @TOTAL", text);
+        Assert.Contains("_p0.ParameterName = \"@memberKey\";", text);
+        Assert.Contains("_p0.ParameterName = \"@seed\";", text);
+        Assert.DoesNotContain("_p1", text);
+    }
+
+    [Fact]
+    public void Query_SqlServerAllowsTableVariableDeclareWithAndWithoutSemicolons()
+    {
+        var source = QueryHeader + """
+                [InquiryQuery(@"
+                    DECLARE @Matched TABLE (
+                        [Id] bigint NOT NULL PRIMARY KEY,
+                        [TMemberKey] int NOT NULL,
+                        [Note] nvarchar(100) NULL DEFAULT (N'a, b')
+                    )
+                    INSERT INTO @Matched ([Id], [TMemberKey])
+                    SELECT [Id], [TMemberKey] FROM [Activity] WHERE [TMemberKey] = @memberKey
+                    SELECT [TMemberKey] AS MemberKey, COUNT(*) AS Visits FROM @matched GROUP BY [TMemberKey]
+                    ")]
+                public partial Task<IReadOnlyList<ActivitySummaryRow>> MatchedAsync(int memberKey, CancellationToken cancellationToken = default);
+
+                [InquiryQuery(@"
+                    DECLARE @Sessions TABLE ([Id] bigint NOT NULL);
+                    DELETE FROM [Activity]
+                    OUTPUT DELETED.[Id] INTO @Sessions ([Id])
+                    WHERE [TMemberKey] = @memberKey;
+                    SELECT COUNT(*) FROM @Sessions
+                    ")]
+                public partial Task<long> PurgeAndCountAsync(int memberKey, CancellationToken cancellationToken = default);
+
+                [InquiryQuery("DECLARE @t [dbo].[MyTableType]; INSERT INTO @t VALUES (@memberKey); SELECT COUNT(*) FROM @t")]
+                public partial Task<long> UserDefinedTableTypeAsync(int memberKey, CancellationToken cancellationToken = default);
+            }
+            """;
+
+        var result = RunGenerator(source, dialect: "SqlServer");
+        AssertNoErrors(result);
+        var text = GetActivityStore(result);
+
+        Assert.Contains("DECLARE @Matched TABLE", text);
+        Assert.Contains("DECLARE @Sessions TABLE", text);
+        Assert.Contains("DECLARE @t [dbo].[MyTableType]", text);
+        Assert.DoesNotContain("_p1", text);
+    }
+
+    [Fact]
+    public void Query_SqlServerAllowsMultiDeclareWithComplexInitializers()
+    {
+        var source = QueryHeader + """
+                [InquiryQuery(@"
+                    DECLARE @id int = SCHEMA_ID(@schema),
+                            @live bit = CASE WHEN EXISTS (SELECT 1 FROM sys.tables WHERE schema_id = @id) THEN 1 ELSE 0 END;
+                    SELECT @id AS MemberKey, CAST(@live AS bigint) AS Visits
+                    ")]
+                public partial Task<ActivitySummaryRow?> ProbeWithSemicolonAsync(string schema, CancellationToken cancellationToken = default);
+
+                [InquiryQuery(@"
+                    DECLARE @id int = SCHEMA_ID(@schema),
+                            @score decimal(18, 2) = COALESCE(@first, @second),
+                            @live bit = CASE WHEN @id IS NOT NULL THEN 1 ELSE 0 END
+                    SELECT @id AS MemberKey, CAST(@live AS bigint) AS Visits WHERE @score >= 0
+                    ")]
+                public partial Task<ActivitySummaryRow?> ProbeWithoutSemicolonAsync(string schema, decimal first, decimal second, CancellationToken cancellationToken = default);
+            }
+            """;
+
+        var result = RunGenerator(source, dialect: "SqlServer");
+        AssertNoErrors(result);
+        var text = GetActivityStore(result);
+
+        Assert.Contains("_p0.ParameterName = \"@schema\";", text);
+        Assert.Contains("_p1.ParameterName = \"@first\";", text);
+        Assert.Contains("_p2.ParameterName = \"@second\";", text);
+        Assert.DoesNotContain("_p3", text);
+    }
+
+    [Fact]
+    public void Query_SqlServerDeclareStillReportsTrulyUnboundParameters()
+    {
+        var source = QueryHeader + """
+                [InquiryQuery("DECLARE @x int = @memberKey; SELECT @x + @missing")]
+                public partial Task<int> RunAsync(int memberKey, CancellationToken cancellationToken = default);
+            }
+            """;
+
+        var result = RunGenerator(source, dialect: "SqlServer");
+        var diagnostic = Assert.Single(QueryDiagnostics(result));
+        Assert.Contains("'@missing'", diagnostic.GetMessage(CultureInfo.InvariantCulture));
+    }
+
+    [Theory]
+    [InlineData("DECLARE @memberKey int = 1; SELECT @memberKey", "@memberKey")]
+    [InlineData("DECLARE @MemberKey int = 1; SELECT @MemberKey", "@MemberKey")]
+    [InlineData("DECLARE @memberKey TABLE (Id int); SELECT Id FROM @memberKey", "@memberKey")]
+    public void Query_SqlServerDeclareCollidingWithMethodParameterReportsINQ123(string sql, string expectedVariable)
+    {
+        var source = QueryHeader + $$"""
+                [InquiryQuery("{{sql}}")]
+                public partial Task<int> RunAsync(int memberKey, CancellationToken cancellationToken = default);
+            }
+            """;
+
+        var result = RunGenerator(source, dialect: "SqlServer");
+        var diagnostic = Assert.Single(QueryDiagnostics(result));
+        var message = diagnostic.GetMessage(CultureInfo.InvariantCulture);
+        Assert.Contains($"declares local variable '{expectedVariable}'", message, StringComparison.Ordinal);
+        Assert.Contains("conflicts with method parameter 'memberKey'", message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("SELECT 'DECLARE @fake int', @fake")]
+    [InlineData("-- DECLARE @fake int\\nSELECT @fake")]
+    [InlineData("/* DECLARE @fake int */ SELECT @fake")]
+    [InlineData("SELECT [DECLARE @fake int], @fake")]
+    public void Query_SqlServerDeclareInLiteralIdentifierOrCommentDoesNotDeclareVariable(string sql)
+    {
+        var source = QueryHeader + $$"""
+                [InquiryQuery("{{sql}}")]
+                public partial Task<int> RunAsync(CancellationToken cancellationToken = default);
+            }
+            """;
+
+        var result = RunGenerator(source, dialect: "SqlServer");
+        var diagnostic = Assert.Single(QueryDiagnostics(result));
+        Assert.Contains("'@fake'", diagnostic.GetMessage(CultureInfo.InvariantCulture));
+    }
+
+    [Theory]
+    [InlineData("Sqlite")]
+    [InlineData("PostgreSql")]
+    [InlineData("MySql")]
+    [InlineData("Oracle")]
+    public void Query_NonSqlServerDialectsStillReportINQ123ForDeclare(string dialect)
+    {
+        var source = QueryHeader + """
+                [InquiryQuery("DECLARE @x int; SELECT @x")]
+                public partial Task<int> RunAsync(CancellationToken cancellationToken = default);
+            }
+            """;
+
+        var result = RunGenerator(source, dialect: dialect);
+        var diagnostic = Assert.Single(QueryDiagnostics(result));
+        Assert.Contains("'@x'", diagnostic.GetMessage(CultureInfo.InvariantCulture));
+    }
+
+    [Fact]
+    public async Task Query_SqlServerDeclareStillRunsINQ120ColumnValidation()
+    {
+        var source = QueryHeader + """
+                [InquiryQuery("DECLARE @cutoff int = @memberKey; SELECT [TMemberKey] AS MemberKey, COUNT(*) AS Visits FROM [Activity] WHERE [TMemberKey] >= @cutoff GROUP BY [TMemberKey]")]
+                public partial Task<IReadOnlyList<ActivitySummaryRow>> ValidAsync(int memberKey, CancellationToken cancellationToken = default);
+
+                [InquiryQuery("DECLARE @cutoff int = @memberKey; SELECT [TMemberKey] AS MemberKey FROM [Activity] WHERE [TMemberKey] >= @cutoff")]
+                public partial Task<IReadOnlyList<ActivitySummaryRow>> MissingColumnAsync(int memberKey, CancellationToken cancellationToken = default);
+            }
+            """;
+
+        var result = RunGenerator(source, dialect: "SqlServer");
+        AssertNoErrors(result);
+
+        var withAnalyzers = result.Compilation.WithAnalyzers(
+            ImmutableArray.Create<DiagnosticAnalyzer>(new InquiryResultColumnAnalyzer()));
+        var analyzerDiagnostics = await withAnalyzers.GetAnalyzerDiagnosticsAsync();
+        var diagnostic = Assert.Single(analyzerDiagnostics, static d => d.Id == "INQ120");
+        Assert.Contains("no column named 'Visits' for property 'Visits'", diagnostic.GetMessage(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Query_SqlServerDeclareHandlesSpecialTsqlIdentifierChars()
+    {
+        var source = QueryHeader + """
+                [InquiryQuery("DECLARE @id$local int = 1, @id#tmp int = 2, @#flag bit = 1, @$toggle bit = 1, @1step int = 1; SELECT COUNT(*) FROM [Activity] WHERE [TMemberKey] = @id AND (@id$local + @id#tmp + @#flag + @$toggle + @1step + @@ROWCOUNT) > 0")]
+                public partial Task<long> CountAsync(int id, CancellationToken cancellationToken = default);
+            }
+            """;
+
+        var result = RunGenerator(source, dialect: "SqlServer");
+        AssertNoErrors(result);
+        var text = GetActivityStore(result);
+        Assert.Contains("DECLARE @id$local int = 1, @id#tmp int = 2, @#flag bit = 1, @$toggle bit = 1, @1step int = 1;", text);
+
+        var unbound = QueryHeader + """
+                [InquiryQuery("SELECT COUNT(*) FROM [Activity] WHERE [TMemberKey] = @id AND [Id] = @id$missing")]
+                public partial Task<long> UnboundAsync(int id, CancellationToken cancellationToken = default);
+            }
+            """;
+
+        var unboundResult = RunGenerator(unbound, dialect: "SqlServer");
+        var diagnostic = Assert.Single(QueryDiagnostics(unboundResult));
+        Assert.Contains("'@id$missing'", diagnostic.GetMessage(CultureInfo.InvariantCulture));
     }
 }
