@@ -1,6 +1,6 @@
 # Stored procedures
 
-Call a stored procedure from a partial store method by attaching `[InquiryStoredProcedure("usp_Name")]`. The method's parameters, except the trailing `CancellationToken`, become the procedure's IN parameters. Their database names come from the C# parameter names.
+Call a stored procedure from a partial store method by attaching `[InquiryStoredProcedure("usp_Name")]`. The method's parameters, except the trailing `CancellationToken`, become the procedure's IN parameters. Their database names come from the C# parameter names. Use `[InquiryParameter(Length = …, Precision = …, Scale = …, IsUnicode = …, DbType = …)]` to set parameter metadata or override the bound [parameter type](handwritten-queries.md#parameter-types-and-datetime-columns) (an incompatible `DbType` reports `INQ123`).
 
 ## You write
 

@@ -530,9 +530,15 @@ internal static class StoreProcessor
 
             if (queryError is not null)
             {
-                diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.QueryInvalid, location, method.Name, queryError));
+                diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.QueryInvalid, location, method.Name, "[InquiryQuery]", queryError));
                 return null;
             }
+        }
+
+        if (operation == StoreOperation.StoredProcedure && FindInvalidDeclaredDbType(parameters) is { } procedureDbTypeError)
+        {
+            diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.QueryInvalid, location, method.Name, "[InquiryStoredProcedure]", procedureDbTypeError));
+            return null;
         }
 
         string? procInOutParameterName = null;
@@ -803,14 +809,34 @@ internal static class StoreProcessor
                 return $"parameter '{parameter.Name}' has type '{parameter.TypeDisplay}', which is not a scalar type Inquiry can bind. Collections and other complex types are not supported; use IInquiry for dynamic SQL.";
             }
 
-            if (parameter.DeclaredDbType is { } declaredDbType && !DbTypeMapper.CanBindAs(parameter.ValueType!, declaredDbType))
+            if (FindInvalidDeclaredDbType(parameter) is { } dbTypeError)
             {
-                return $"parameter '{parameter.Name}' has type '{parameter.TypeDisplay}', which cannot bind as DbType.{declaredDbType}. Remove DbType, or set one that the parameter type converts to.";
+                return dbTypeError;
             }
         }
 
         return null;
     }
+
+    private static string? FindInvalidDeclaredDbType(ImmutableArray<ParameterData> parameters)
+    {
+        for (var i = 0; i < parameters.Length; i++)
+        {
+            var parameter = parameters[i];
+            if (!parameter.IsCancellationToken && FindInvalidDeclaredDbType(parameter) is { } error)
+            {
+                return error;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? FindInvalidDeclaredDbType(ParameterData parameter)
+        => parameter.DeclaredDbType is { } declaredDbType &&
+           (parameter.ValueType is null || !DbTypeMapper.CanBindAs(parameter.ValueType, declaredDbType))
+            ? $"parameter '{parameter.Name}' has type '{parameter.TypeDisplay}', which cannot bind as DbType.{declaredDbType}. Remove DbType, or set one that the parameter type converts to."
+            : null;
 
     private static StoreOperation InferMutationMode(
         IMethodSymbol method,
@@ -3456,7 +3482,7 @@ internal static class StoreProcessor
 
         void Report(string reason)
         {
-            context.ReportDiagnostic(Diagnostic.Create(InquiryDiagnosticDescriptors.QueryInvalid, method.Location?.ToLocation(), method.Name, reason));
+            context.ReportDiagnostic(Diagnostic.Create(InquiryDiagnosticDescriptors.QueryInvalid, method.Location?.ToLocation(), method.Name, "[InquiryQuery]", reason));
             valid = false;
         }
 
@@ -5476,13 +5502,13 @@ internal static class StoreProcessor
             .FirstOrDefault(pair => !KeyStorageMatches(pair.ForeignKey, pair.Key, sqlBuilder));
 
     /// <summary>
-    /// Returns the first foreign-key/key pair where one column converts an enum to its underlying type
+    /// Returns the first foreign-key/key pair where one column converts an enum to a numeric type
     /// and the other stores the same enum with no converter, or <see langword="null"/>.
     /// </summary>
     /// <remarks>
     /// The converter's signature does not show if it changes the stored numbers. If it does, the join
-    /// misses rows. If it only validates the value, the join works. So this is a warning (INQ124),
-    /// and the relation is still generated.
+    /// misses rows. If it only validates or narrows the value without changing the numbers, the join
+    /// works. So this is a warning (INQ124), and the relation is still generated.
     /// </remarks>
     internal static RelationKeyPair? FindOneSidedEnumConverter(
         EntityData entity, RelationData relation, EntityData child, EntityData? junction)
@@ -5493,7 +5519,7 @@ internal static class StoreProcessor
             return converted.Converter is { } converter && plain.Converter is null &&
                 plain.Type.IsEnum && !plain.EnumAsString &&
                 string.Equals(plain.Type.NonNullableDisplayName, converted.Type.NonNullableDisplayName, StringComparison.Ordinal) &&
-                converter.ProviderSpecialType == plain.Type.EnumUnderlyingSpecialType;
+                IsNumericSpecialType(converter.ProviderSpecialType);
         });
 
     private static IEnumerable<RelationKeyPair> RelationKeyPairs(
@@ -5559,11 +5585,14 @@ internal static class StoreProcessor
 
         // Enum names stored as text never equal a stored number. Against plain text they can match.
         var other = foreignKey.EnumAsString ? key : foreignKey;
-        return !(other.Type.IsEnum || other.Type.SpecialType is
+        return !(other.Type.IsEnum || IsNumericSpecialType(other.Type.SpecialType));
+    }
+
+    private static bool IsNumericSpecialType(SpecialType specialType)
+        => specialType is
             SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16
             or SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64
-            or SpecialType.System_Decimal or SpecialType.System_Single or SpecialType.System_Double);
-    }
+            or SpecialType.System_Decimal or SpecialType.System_Single or SpecialType.System_Double;
 
     /// <summary>
     /// Describes the first junction foreign key whose declared <c>[InquiryForeignKey]</c> target

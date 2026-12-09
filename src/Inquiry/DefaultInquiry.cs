@@ -134,7 +134,13 @@ internal sealed class DefaultInquiry : IInquiry
 
     /// <inheritdoc />
     public TimeProvider TimeProvider
-        => _timeProvider ??= _serviceProvider.GetService(typeof(TimeProvider)) as TimeProvider ?? TimeProvider.System;
+        => Volatile.Read(ref _timeProvider) ?? ResolveTimeProvider();
+
+    private TimeProvider ResolveTimeProvider()
+    {
+        var resolved = _serviceProvider.GetService(typeof(TimeProvider)) as TimeProvider ?? TimeProvider.System;
+        return Interlocked.CompareExchange(ref _timeProvider, resolved, null) ?? resolved;
+    }
 
     /// <inheritdoc />
     public int MaxParametersPerCommand => _options?.MaxParametersPerCommand ?? InquiryOptions.DefaultMaxParametersPerCommand;

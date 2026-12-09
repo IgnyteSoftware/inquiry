@@ -1546,7 +1546,7 @@ Smallest correction: Remove the column from `Exclude`. To read only a few column
 
 InquiryQuery method is invalid. Default: error, enabled.
 
-Trigger: An `[InquiryQuery]` method cannot be generated. The SQL names a parameter that the method does not declare, or the method declares a parameter that the SQL does not use. Names match exactly, including case, and names in string literals, quoted identifiers and comments do not count. The diagnostic also reports two parameter names in the SQL that differ only in case, a parameter type that is not a bindable scalar, an `[InquiryParameter(DbType = …)]` that the parameter type cannot bind as, an unsupported return type, a row type that is not an `[InquiryTable]`, `[InquiryView]`, `[InquiryProjection]` or `[InquiryAdHoc]` class of the same assembly, and `Scalar = true` on a row result. The message says which.
+Trigger: An `[InquiryQuery]` method cannot be generated, or an `[InquiryStoredProcedure]` parameter sets an incompatible `DbType`. The SQL names a parameter that the method does not declare, or the method declares a parameter that the SQL does not use. Names match exactly, including case, and names in string literals, quoted identifiers and comments do not count. The diagnostic also reports two parameter names in the SQL that differ only in case, a parameter type that is not a bindable scalar, an `[InquiryParameter(DbType = …)]` that the parameter type cannot bind as (on `[InquiryQuery]` or `[InquiryStoredProcedure]`), an unsupported return type, a row type that is not an `[InquiryTable]`, `[InquiryView]`, `[InquiryProjection]` or `[InquiryAdHoc]` class of the same assembly, and `Scalar = true` on a row result. The message says which.
 
 Failing shape: `[InquiryQuery("SELECT * FROM [Activity] WHERE [TMemberKey] = @MemberKey")] Task<IReadOnlyList<Activity>> QueryAsync(int memberKey, CancellationToken cancellationToken = default);`
 
@@ -1558,7 +1558,7 @@ Smallest correction: Make each SQL name match a parameter, here `@memberKey`, an
 
 Relationship key has an enum value converter on one side only. Default: warning, enabled.
 
-Trigger: A relation joins two key columns of the same enum type. One column has a value converter whose provider type is the enum's underlying type, such as `IInquiryValueConverter<Grade, int>`. The other column has no converter and is not `[InquiryEnumAsString]`, so it stores the enum's own numbers. If the converter stores other numbers for some members, the join misses the related rows of those members. The generator cannot see what the converter stores, so this is a warning and the relation is still generated. It applies to ordinary relations and to single and composite many-to-many keys.
+Trigger: A relation joins two key columns of the same enum type. One column has a value converter whose provider type is numeric, such as `IInquiryValueConverter<Grade, int>` or `IInquiryValueConverter<Grade, byte>`. The other column has no converter and is not `[InquiryEnumAsString]`, so it stores the enum's own numbers. If the converter stores other numbers for some members, the join misses the related rows of those members. The generator cannot see what the converter stores, so this is a warning and the relation is still generated. It applies to ordinary relations and to single and composite many-to-many keys.
 
 Failing shape: A `Grade` key with `Converter = typeof(GradeCodes)`, where `GradeCodes` stores `Grade.Low` as `10`, referenced by a plain `Grade` foreign key.
 

@@ -71,7 +71,7 @@ internal static class InquiryDiagnosticDescriptors
     //   INQ121         Upsert MatchOn                 (MatchOn names no unique index, an unusable property, or competes with another unique key on MySQL/MariaDB) [IN USE]
     //   INQ122         Select Exclude                 (an Exclude name is unknown, repeated, or names a column the read needs) [IN USE]
     //   INQ123         Handwritten store query        ([InquiryQuery] unknown or unused parameter, unbindable parameter, unsupported return) [IN USE]
-    //   INQ124         One-sided enum converter       (a relation joins an enum converted to its underlying type to the same enum with no converter) [IN USE]
+    //   INQ124         One-sided enum converter       (a relation joins an enum converted to a numeric type to the same enum with no converter) [IN USE]
     // ---------------------------------------------------------------------------------------------
 
 
@@ -1186,7 +1186,7 @@ internal static class InquiryDiagnosticDescriptors
 
     public static readonly DiagnosticDescriptor QueryInvalid = new(
         "INQ123", "InquiryQuery method is invalid",
-        "Store method '{0}' has an invalid [InquiryQuery]: {1}",
+        "Store method '{0}' has an invalid {1}: {2}",
         "Inquiry", DiagnosticSeverity.Error, isEnabledByDefault: true,
         helpLinkUri: "https://ignytesoftware.github.io/inquiry/articles/diagnostics.html#inq123");
 

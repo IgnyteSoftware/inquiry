@@ -1926,7 +1926,10 @@ internal static class StoreOperationEmitter
             source.AppendLine($"                _p{i}.ParameterName = \"{GeneratorHelpers.Escape(paramName)}\";");
             // Use the dialect's DbType, as entity binders do. ODP.NET rejects the portable choices
             // for Guid and DateTime.
-            if (sqlBuilder.MapPortableDbTypeExpression(p.DbTypeExpression) is { } dbTypeExpression)
+            var dbTypeExpression = p.DeclaredDbType is { } declared
+                ? sqlBuilder.MapDeclaredDbTypeExpression(declared)
+                : sqlBuilder.MapPortableDbTypeExpression(p.DbTypeExpression);
+            if (dbTypeExpression is not null)
             {
                 source.AppendLine($"                _p{i}.DbType = {dbTypeExpression};");
             }

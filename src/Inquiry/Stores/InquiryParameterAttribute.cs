@@ -17,10 +17,9 @@ namespace Inquiry.Stores;
 /// <para>
 /// This attribute applies to parameters of methods decorated with
 /// <see cref="InquiryStoredProcedureAttribute"/> or <see cref="InquiryQueryAttribute"/>. Those methods
-/// read <c>Length</c>, <c>Precision</c>, <c>Scale</c> and <c>IsUnicode</c>. <c>IsInputOutput</c> and
-/// <c>TvpTypeName</c> apply to stored procedures only, and <c>DbType</c> applies to
-/// <see cref="InquiryQueryAttribute"/> methods only. The attribute is ignored on parameters of other
-/// store methods, whose parameter metadata comes from the entity column.
+/// read <c>Length</c>, <c>Precision</c>, <c>Scale</c>, <c>IsUnicode</c> and <c>DbType</c>.
+/// <c>IsInputOutput</c> and <c>TvpTypeName</c> apply to stored procedures only. The attribute is
+/// ignored on parameters of other store methods, whose parameter metadata comes from the entity column.
 /// </para>
 /// </remarks>
 [AttributeUsage(AttributeTargets.Parameter, AllowMultiple = false, Inherited = false)]
@@ -44,7 +43,8 @@ public sealed class InquiryParameterAttribute : Attribute
 
     /// <summary>
     /// Gets or sets the <see cref="System.Data.DbType"/> that an <see cref="InquiryQueryAttribute"/>
-    /// parameter binds as, in place of the type inferred from the CLR type. Set
+    /// or <see cref="InquiryStoredProcedureAttribute"/> parameter binds as, in place of the type
+    /// inferred from the CLR type. Set
     /// <see cref="System.Data.DbType.DateTime"/> on a <see cref="System.DateTime"/> parameter that is
     /// compared with a SQL Server <c>datetime</c> column, so the parameter binds as <c>datetime</c>
     /// and not as the default <c>datetime2</c>. The generator reads this property only when the
