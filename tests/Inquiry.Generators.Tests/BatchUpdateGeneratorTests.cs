@@ -204,7 +204,7 @@ public sealed partial class InquiryGeneratorTests
         Assert.Contains("if (!_keys.Add(_items[_i].Id)) return false;", text);
         Assert.Contains("parametersPerItem: 3,", text);
         Assert.Contains("maxItemsPerCommand: 21845);", text);
-        Assert.Equal(2, text.Split("_it.ModifiedAt = global::System.DateTime.UtcNow;").Length - 1);
+        Assert.Equal(2, text.Split("_it.ModifiedAt = _now.UtcDateTime;").Length - 1);
     }
 
     [Theory]

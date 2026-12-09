@@ -802,6 +802,11 @@ internal static class StoreProcessor
             {
                 return $"parameter '{parameter.Name}' has type '{parameter.TypeDisplay}', which is not a scalar type Inquiry can bind. Collections and other complex types are not supported; use IInquiry for dynamic SQL.";
             }
+
+            if (parameter.DeclaredDbType is { } declaredDbType && !DbTypeMapper.CanBindAs(parameter.ValueType!, declaredDbType))
+            {
+                return $"parameter '{parameter.Name}' has type '{parameter.TypeDisplay}', which cannot bind as DbType.{declaredDbType}. Remove DbType, or set one that the parameter type converts to.";
+            }
         }
 
         return null;
@@ -1023,6 +1028,9 @@ internal static class StoreProcessor
 
         var isUnicode = paramAttr is null
             || GeneratorHelpers.GetNamedBool(paramAttr, "IsUnicode", defaultValue: true);
+        var declaredDbType = paramAttr is not null && GeneratorHelpers.GetNamedInt(paramAttr, "DbType") is { } dbTypeValue
+            ? ((System.Data.DbType)dbTypeValue).ToString()
+            : null;
 
         var typeData = TypeData.Create(parameter.Type, parameter.NullableAnnotation);
         var dbType = DbTypeMapper.TryGetDbTypeExpression(typeData, isUnicode);
@@ -1047,6 +1055,7 @@ internal static class StoreProcessor
             IsBinaryType = typeData.IsByteArray,
             DeclaredLength = (paramAttr is not null ? GeneratorHelpers.GetNamedInt(paramAttr, "Length") : null) ?? 0,
             DeclaredIsUnicode = isUnicode,
+            DeclaredDbType = declaredDbType,
             DeclaredPrecision = (paramAttr is not null ? GeneratorHelpers.GetNamedInt(paramAttr, "Precision") : null) ?? 0,
             IsInputOutput = paramAttr is not null && GeneratorHelpers.GetNamedBool(paramAttr, "IsInputOutput"),
             DeclaredScale = (paramAttr is not null ? GeneratorHelpers.GetNamedInt(paramAttr, "Scale") : null) ?? 0,
@@ -2525,7 +2534,7 @@ internal static class StoreProcessor
 
             if (method.Operation == StoreOperation.UpdateByPredicate && method.PredicateUpdateReturn != PredicateUpdateReturn.RowCount)
             {
-                // A value return reads the whole entity row so the entity materializer applies converters.
+                // A value return reads only the SET column, through that method's own materializer.
                 // A projection returns its own columns, described by the entity's column metadata:
                 // projection columns carry no store type, and SQL Server types its OUTPUT table from it.
                 var returningCtx = projectionMethods.TryGetValue(method.MemberName, out var returnedProjection)
@@ -2534,6 +2543,11 @@ internal static class StoreProcessor
                             string.Equals(entityColumn.ColumnName, column.ColumnName, StringComparison.OrdinalIgnoreCase)) ?? column)
                         .ToList()))
                     : ctx;
+                if (method.PredicateUpdateReturn == PredicateUpdateReturn.Scalar)
+                {
+                    returningCtx = new SqlBuildContext(sqlBuilder, entity.Schema, entity.TableName, ToColumnList(fieldColumns));
+                }
+
                 string setClause;
                 if (predicatePlan.StampBindings.Count > 0)
                 {
@@ -3099,6 +3113,23 @@ internal static class StoreProcessor
                     source.AppendLine();
                 }
 
+                // A set-based update that returns its value reads only the SET column. A box holds the
+                // value, because an entity with only that column set cannot satisfy required members.
+                string? valueBox = null;
+                if (method.Operation == StoreOperation.UpdateByPredicate && method.PredicateUpdateReturn == PredicateUpdateReturn.Scalar)
+                {
+                    var valueColumn = fieldColumns[0];
+                    var valueType = valueColumn.Type.IsNullable ? valueColumn.Type.NonNullableDisplayName + "?" : valueColumn.Type.DisplayName;
+                    valueBox = $"global::System.Runtime.CompilerServices.StrongBox<{valueType}>";
+                    subsetMaterializer = "__InquiryReadMaterializer_" + method.MemberName;
+                    source.AppendLine($"    private readonly struct {subsetMaterializer} : global::Inquiry.Materialization.IInquiryEntityMaterializer<{valueBox}>");
+                    source.AppendLine("    {");
+                    source.AppendLine($"        public {valueBox} Materialize(global::System.Data.Common.DbDataReader reader)");
+                    source.AppendLine($"            => new({MaterializerEmitter.ReadExpression(valueColumn.Type, 0, sqlBuilder, valueColumn.EnumAsString, valueColumn.Converter, dateTimeKind: valueColumn.DateTimeKind)});");
+                    source.AppendLine("    }");
+                    source.AppendLine();
+                }
+
                 var documentedMethod = method with
                 {
                     HasConcurrencyToken = entity.ConcurrencyToken is not null,
@@ -3107,7 +3138,7 @@ internal static class StoreProcessor
                 };
                 documentedMethods[method] = documentedMethod;
                 StoreOperationEmitter.Emit(source, documentedMethod, fieldColumns, predicatePlan, selectPlan, WithLoadedRelations(entity, method), relationChildEntities, relationJunctionEntities,
-                    sqlBuilder, baseSelectField, structMatOverride: subsetMaterializer, entities: entities, storeName: store.Name,
+                    sqlBuilder, baseSelectField, resultTypeOverride: valueBox, structMatOverride: subsetMaterializer, entities: entities, storeName: store.Name,
                     procedureTvpBindings: sprocTvpResolutions.TryGetValue(method, out var tvpBindings2) ? tvpBindings2 : null);
             }
         }
@@ -4014,7 +4045,7 @@ internal static class StoreProcessor
                         FindRelationColumn(junction, relation.JunctionParentForeignKeyProperty ?? string.Empty) is not null &&
                         JunctionForeignKeysPairWithChildKeys(junction, childEntity, relation.JunctionChildForeignKeyProperties) &&
                         DescribeJunctionTargetConflict(entity, relation, junction, childEntity) is null &&
-                        FindKeyStorageMismatch(entity, relation, childEntity, junction) is null;
+                        FindKeyStorageMismatch(entity, relation, childEntity, junction, sqlBuilder) is null;
                     if (!junctionOk)
                     {
                         return false;
@@ -4028,7 +4059,7 @@ internal static class StoreProcessor
                     : FindRelationColumn(entity, relation.ForeignKeyProperty) is not null;
 
                 if (!ownerHasFk || childEntity.Keys.Count > 1 ||
-                    FindKeyStorageMismatch(entity, relation, childEntity, junction: null) is not null)
+                    FindKeyStorageMismatch(entity, relation, childEntity, junction: null, sqlBuilder) is not null)
                 {
                     return false;
                 }
@@ -5440,60 +5471,88 @@ internal static class StoreProcessor
     /// supported in 1.0, so two different converters are rejected rather than reconciled.
     /// </remarks>
     internal static RelationKeyPair? FindKeyStorageMismatch(
+        EntityData entity, RelationData relation, EntityData child, EntityData? junction, SqlBuilder sqlBuilder)
+        => RelationKeyPairs(entity, relation, child, junction)
+            .FirstOrDefault(pair => !KeyStorageMatches(pair.ForeignKey, pair.Key, sqlBuilder));
+
+    /// <summary>
+    /// Returns the first foreign-key/key pair where one column converts an enum to its underlying type
+    /// and the other stores the same enum with no converter, or <see langword="null"/>.
+    /// </summary>
+    /// <remarks>
+    /// The converter's signature does not show if it changes the stored numbers. If it does, the join
+    /// misses rows. If it only validates the value, the join works. So this is a warning (INQ124),
+    /// and the relation is still generated.
+    /// </remarks>
+    internal static RelationKeyPair? FindOneSidedEnumConverter(
+        EntityData entity, RelationData relation, EntityData child, EntityData? junction)
+        => RelationKeyPairs(entity, relation, child, junction).FirstOrDefault(static pair =>
+        {
+            var converted = pair.ForeignKey.Converter is not null ? pair.ForeignKey : pair.Key;
+            var plain = pair.ForeignKey.Converter is not null ? pair.Key : pair.ForeignKey;
+            return converted.Converter is { } converter && plain.Converter is null &&
+                plain.Type.IsEnum && !plain.EnumAsString &&
+                string.Equals(plain.Type.NonNullableDisplayName, converted.Type.NonNullableDisplayName, StringComparison.Ordinal) &&
+                converter.ProviderSpecialType == plain.Type.EnumUnderlyingSpecialType;
+        });
+
+    private static IEnumerable<RelationKeyPair> RelationKeyPairs(
         EntityData entity, RelationData relation, EntityData child, EntityData? junction)
     {
         if (relation.IsManyToMany)
         {
             if (junction is null)
             {
-                return null;
+                yield break;
             }
 
             if (entity.Keys.Count == 1 &&
-                FindRelationColumn(junction, relation.JunctionParentForeignKeyProperty ?? string.Empty) is { } parentForeignKey &&
-                !KeyStorageMatches(parentForeignKey, entity.Keys[0]))
+                FindRelationColumn(junction, relation.JunctionParentForeignKeyProperty ?? string.Empty) is { } parentForeignKey)
             {
-                return new RelationKeyPair(junction, parentForeignKey, entity, entity.Keys[0]);
+                yield return new RelationKeyPair(junction, parentForeignKey, entity, entity.Keys[0]);
             }
 
             var names = relation.JunctionChildForeignKeyProperties;
             for (var i = 0; i < names.Count && i < child.Keys.Count; i++)
             {
-                if (FindRelationColumn(junction, names[i]) is { } childForeignKey &&
-                    !KeyStorageMatches(childForeignKey, child.Keys[i]))
+                if (FindRelationColumn(junction, names[i]) is { } childForeignKey)
                 {
-                    return new RelationKeyPair(junction, childForeignKey, child, child.Keys[i]);
+                    yield return new RelationKeyPair(junction, childForeignKey, child, child.Keys[i]);
                 }
             }
 
-            return null;
+            yield break;
         }
 
         var foreignKeyOwner = relation.IsCollection ? child : entity;
         var keyOwner = relation.IsCollection ? entity : child;
         if (keyOwner.Keys.Count == 1 &&
-            FindRelationColumn(foreignKeyOwner, relation.ForeignKeyProperty) is { } foreignKey &&
-            !KeyStorageMatches(foreignKey, keyOwner.Keys[0]))
+            FindRelationColumn(foreignKeyOwner, relation.ForeignKeyProperty) is { } foreignKey)
         {
-            return new RelationKeyPair(foreignKeyOwner, foreignKey, keyOwner, keyOwner.Keys[0]);
+            yield return new RelationKeyPair(foreignKeyOwner, foreignKey, keyOwner, keyOwner.Keys[0]);
         }
-
-        return null;
     }
 
     /// <remarks>
-    /// Only certain mismatches are rejected. A converter on one side only is not judged: whether its
-    /// provider value equals the other column's native value depends on the provider (a Guid converted to
-    /// text matches a native Guid on SQLite, for example), and typed IDs rely on it.
+    /// Only certain mismatches are rejected. A converter on one side only is valid when its provider
+    /// value equals the other column's stored value, and typed IDs rely on that. Whether a Guid converted
+    /// to text equals a native Guid depends on the provider, so the dialect decides.
     /// </remarks>
-    private static bool KeyStorageMatches(ColumnData foreignKey, ColumnData key)
+    private static bool KeyStorageMatches(ColumnData foreignKey, ColumnData key, SqlBuilder sqlBuilder)
     {
         if (foreignKey.Converter is { } foreignKeyConverter && key.Converter is { } keyConverter)
         {
             return string.Equals(foreignKeyConverter.ConverterTypeDisplay, keyConverter.ConverterTypeDisplay, StringComparison.Ordinal);
         }
 
-        if (foreignKey.Converter is not null || key.Converter is not null || foreignKey.EnumAsString == key.EnumAsString)
+        if (foreignKey.Converter is not null || key.Converter is not null)
+        {
+            // An explicit SqlType replaces the dialect's column type, so the stored type is not known.
+            return !string.IsNullOrEmpty(foreignKey.SqlType) || !string.IsNullOrEmpty(key.SqlType) ||
+                !sqlBuilder.KeyTypesNeverMatch(foreignKey.TypeClass, key.TypeClass);
+        }
+
+        if (foreignKey.EnumAsString == key.EnumAsString)
         {
             return true;
         }

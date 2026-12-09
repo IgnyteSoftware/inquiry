@@ -83,6 +83,12 @@ public abstract class SqlBuilder
 
     public virtual bool ComputedColumnDeclaresStoreType => false;
     public virtual bool RequiresBoundedComputedStrings => false;
+
+    /// <summary>
+    /// True when this dialect cannot match a key column of one type class with a key column of the
+    /// other, in either order. Return true only for pairs that are certain to fail.
+    /// </summary>
+    public virtual bool KeyTypesNeverMatch(DbTypeClass first, DbTypeClass second) => false;
     protected virtual bool DefaultExpressionPrecedesInlineConstraints => false;
     internal virtual string? GetSchemaManifestStoreType(IColumn column)
         => !string.IsNullOrEmpty(column.ComputedExpression) && !ComputedColumnDeclaresStoreType ? null : ColumnType(column);
@@ -301,6 +307,16 @@ public abstract class SqlBuilder
         };
 
     /// <summary>
+    /// The DbType expression for a parameter that declares <c>[InquiryParameter(DbType = …)]</c>, or
+    /// <c>null</c> when the dialect binds that type without one. The dialect's substitutions apply,
+    /// so a declared type that the provider rejects binds as the dialect's own type.
+    /// </summary>
+    internal string? MapDeclaredDbTypeExpression(string dbTypeName)
+        => dbTypeName == "DateTime"
+            ? LegacyDateTimeDbTypeExpression
+            : MapPortableDbTypeExpression("global::System.Data.DbType." + dbTypeName);
+
+    /// <summary>
     /// As <see cref="MapDbTypeExpression"/> but for a value converter's provider
     /// <see cref="SpecialType"/>; the same dialect substitutions for <see cref="System.Boolean"/> and
     /// <see cref="System.DateTime"/> apply.
@@ -322,6 +338,14 @@ public abstract class SqlBuilder
     /// range").
     /// </summary>
     public virtual string DateTimeDbTypeExpression => "global::System.Data.DbType.DateTime2";
+
+    /// <summary>
+    /// The DbType expression emitted for a <see cref="System.DateTime"/> parameter that declares
+    /// <c>DbType.DateTime</c>. Only SQL Server has a separate legacy <c>datetime</c> parameter type.
+    /// Npgsql binds <c>DbType.DateTime</c> as <c>timestamptz</c>, which rejects the values Inquiry
+    /// binds, so every other dialect keeps <see cref="DateTimeDbTypeExpression"/>.
+    /// </summary>
+    public virtual string LegacyDateTimeDbTypeExpression => DateTimeDbTypeExpression;
 
     /// <summary>The DbType expression emitted for a <see cref="System.Guid"/> parameter.</summary>
     public virtual string GuidDbTypeExpression => "global::System.Data.DbType.Guid";

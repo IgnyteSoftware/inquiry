@@ -6,7 +6,7 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Inquiry.SqlServer.Tests;
 
 /// <summary>
-/// Runs <see cref="SqlServerInquiryTransactionExtensions.AcquireAppLockAsync"/> against a live engine (#611).
+/// Runs the <c>AcquireAppLockAsync</c> overloads against a live engine (#611, #638).
 /// Each transaction uses its own DI scope, so it has its own connection.
 /// </summary>
 [Collection(SqlServerCollection.Name)]
@@ -226,6 +226,68 @@ public sealed class AppLockIntegrationTests
         await WaitUntilBlockedAsync(holder.Transaction, waiting);
         await cancel.CancelAsync();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting.WaitAsync(_completesWithin));
+    }
+
+    [SkippableFact]
+    public async Task AmbientOverloadTakesATransactionOwnedLock()
+    {
+        Skip.IfNot(_fixture.IsAvailable, _fixture.SkipReason);
+        await using var harness = await SqlServerTestHarness.CreateAsync(_fixture.AdminConnectionString, "AppLock");
+        const string resource = "applock:ambient";
+
+        await using var scope = harness.Services.CreateAsyncScope();
+        var inquiry = scope.ServiceProvider.GetRequiredService<IInquiry>();
+        await using (var transaction = await inquiry.BeginTransactionAsync())
+        {
+            await inquiry.AcquireAppLockAsync(resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero);
+
+            Assert.Equal("Exclusive", await LockModeAsync(transaction, resource));
+            Assert.Equal("NoLock", await transaction.ExecuteScalarAsync<string>($"SELECT APPLOCK_MODE('public', {resource}, 'Session')"));
+            var error = await Assert.ThrowsAsync<SqlServerAppLockException>(
+                () => Task.Run(() => AcquireInNewTransactionAsync(harness, resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero)).WaitAsync(_completesWithin));
+            Assert.Equal(SqlServerAppLockFailure.Timeout, error.Failure);
+
+            await transaction.CommitAsync();
+        }
+
+        Assert.Equal("Exclusive", await Task.Run(() => AcquireInNewTransactionAsync(harness, resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero)).WaitAsync(_completesWithin));
+    }
+
+    [SkippableFact]
+    public async Task AmbientOverloadInASavepointScopeLocksForTheOuterTransaction()
+    {
+        Skip.IfNot(_fixture.IsAvailable, _fixture.SkipReason);
+        await using var harness = await SqlServerTestHarness.CreateAsync(_fixture.AdminConnectionString, "AppLock");
+        const string rolledBack = "applock:ambient-savepoint-rollback";
+        const string committed = "applock:ambient-savepoint-commit";
+
+        await using var scope = harness.Services.CreateAsyncScope();
+        var inquiry = scope.ServiceProvider.GetRequiredService<IInquiry>();
+        await using (var transaction = await inquiry.BeginTransactionAsync())
+        {
+            await using (var savepoint = await inquiry.BeginTransactionAsync())
+            {
+                await inquiry.AcquireAppLockAsync(rolledBack, SqlServerAppLockMode.Exclusive, TimeSpan.Zero);
+                await savepoint.RollbackAsync();
+            }
+
+            await using (var savepoint = await inquiry.BeginTransactionAsync())
+            {
+                await inquiry.AcquireAppLockAsync(committed, SqlServerAppLockMode.Exclusive, TimeSpan.Zero);
+                await savepoint.CommitAsync();
+            }
+
+            Assert.Equal("NoLock", await LockModeAsync(transaction, rolledBack));
+            Assert.Equal("Exclusive", await LockModeAsync(transaction, committed));
+            Assert.Equal("NoLock", await transaction.ExecuteScalarAsync<string>($"SELECT APPLOCK_MODE('public', {committed}, 'Session')"));
+            var error = await Assert.ThrowsAsync<SqlServerAppLockException>(
+                () => Task.Run(() => AcquireInNewTransactionAsync(harness, committed, SqlServerAppLockMode.Exclusive, TimeSpan.Zero)).WaitAsync(_completesWithin));
+            Assert.Equal(SqlServerAppLockFailure.Timeout, error.Failure);
+
+            await transaction.CommitAsync();
+        }
+
+        Assert.Equal("Exclusive", await Task.Run(() => AcquireInNewTransactionAsync(harness, committed, SqlServerAppLockMode.Exclusive, TimeSpan.Zero)).WaitAsync(_completesWithin));
     }
 
     private static async Task<ScopedTransaction> BeginAsync(SqlServerTestHarness harness)

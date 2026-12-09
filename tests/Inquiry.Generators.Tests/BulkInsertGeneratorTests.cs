@@ -131,10 +131,10 @@ public sealed partial class InquiryGeneratorTests
         var text = tree.GetText().ToString();
 
         // Streaming stamp iterator wraps the source; rows are stamped as they are enumerated.
-        Assert.Contains("_Stamped(((global::System.Collections.Generic.IEnumerable<global::Demo.Doc>?)docs) ?? global::System.Array.Empty<global::Demo.Doc>())", text);
+        Assert.Contains("_Stamped(((global::System.Collections.Generic.IEnumerable<global::Demo.Doc>?)docs) ?? global::System.Array.Empty<global::Demo.Doc>(), Inquiry.TimeProvider.GetUtcNow())", text);
         Assert.Contains("_e.Id = global::Inquiry.InquiryGuid.NewVersion7();", text);
         Assert.Contains("if (_e.CreatedAt == default)", text);
-        Assert.Contains("_e.ModifiedAt = global::System.DateTime.UtcNow;", text);
+        Assert.Contains("_e.ModifiedAt = _now.UtcDateTime;", text);
         Assert.Contains("yield return _e;", text);
     }
 
@@ -214,7 +214,7 @@ public sealed partial class InquiryGeneratorTests
         var text = Assert.Single(result.RunResult.GeneratedTrees,
             static tree => tree.FilePath.EndsWith("DocStore.InquiryStore.g.cs", StringComparison.Ordinal)).GetText().ToString();
 
-        Assert.Contains("_Stamped(((global::System.Collections.Generic.IEnumerable<global::Demo.Doc>?)docs) ?? global::System.Array.Empty<global::Demo.Doc>())", text);
+        Assert.Contains("_Stamped(((global::System.Collections.Generic.IEnumerable<global::Demo.Doc>?)docs) ?? global::System.Array.Empty<global::Demo.Doc>(), Inquiry.TimeProvider.GetUtcNow())", text);
         Assert.DoesNotContain("Enumerable.ToList", text);
     }
 
