@@ -22,9 +22,9 @@
       },
       "JsonSchema.Net": {
         "type": "Direct",
-        "requested": "[9.7.0, )",
-        "resolved": "9.7.0",
-        "contentHash": "uzAiT0JPDQcco/+HUxDvAHfq6rnAGgfWvoPKJxwe9M+OBa22lh2AEA/ni0DSVDWy/38cDhFUd7Ea3EQd2NO+fw==",
+        "requested": "[9.7.1, )",
+        "resolved": "9.7.1",
+        "contentHash": "xIELkAgX5JXfmoDbK4EygPzXLC2mIxhIfaqxERZ7a1LvCSOIpnyU5JshI4/Siy3SGH9K4O6GOJOVUosTslYF1Q==",
         "dependencies": {
           "JsonPointer.Net": "7.1.0"
         }
@@ -58,9 +58,9 @@
       },
       "SonarAnalyzer.CSharp": {
         "type": "Direct",
-        "requested": "[10.37.0.15768, )",
-        "resolved": "10.37.0.15768",
-        "contentHash": "73Qo5UF1HSCwUGqiZ9XOKXWNRAe3WN8dfsj3pWIi5oIuenY1Uo9WuMinGibs3up9zcJ5CFk5Ex/Ei/S17mcBvg=="
+        "requested": "[10.38.0.16364, )",
+        "resolved": "10.38.0.16364",
+        "contentHash": "lbXCnpHwv0jJ0eqmkQ4IPxdS3ZQg82m0lTTLA3KZlds+m2rwziTBYwnjGAbM+nrmq/vdZoHV6dY52PeT2kJhOw=="
       },
       "BenchmarkDotNet.Annotations": {
         "type": "Transitive",
@@ -264,9 +264,9 @@
       },
       "JsonSchema.Net": {
         "type": "Direct",
-        "requested": "[9.7.0, )",
-        "resolved": "9.7.0",
-        "contentHash": "uzAiT0JPDQcco/+HUxDvAHfq6rnAGgfWvoPKJxwe9M+OBa22lh2AEA/ni0DSVDWy/38cDhFUd7Ea3EQd2NO+fw==",
+        "requested": "[9.7.1, )",
+        "resolved": "9.7.1",
+        "contentHash": "xIELkAgX5JXfmoDbK4EygPzXLC2mIxhIfaqxERZ7a1LvCSOIpnyU5JshI4/Siy3SGH9K4O6GOJOVUosTslYF1Q==",
         "dependencies": {
           "JsonPointer.Net": "7.1.0"
         }
@@ -300,9 +300,9 @@
       },
       "SonarAnalyzer.CSharp": {
         "type": "Direct",
-        "requested": "[10.37.0.15768, )",
-        "resolved": "10.37.0.15768",
-        "contentHash": "73Qo5UF1HSCwUGqiZ9XOKXWNRAe3WN8dfsj3pWIi5oIuenY1Uo9WuMinGibs3up9zcJ5CFk5Ex/Ei/S17mcBvg=="
+        "requested": "[10.38.0.16364, )",
+        "resolved": "10.38.0.16364",
+        "contentHash": "lbXCnpHwv0jJ0eqmkQ4IPxdS3ZQg82m0lTTLA3KZlds+m2rwziTBYwnjGAbM+nrmq/vdZoHV6dY52PeT2kJhOw=="
       },
       "BenchmarkDotNet.Annotations": {
         "type": "Transitive",
