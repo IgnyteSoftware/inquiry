@@ -1,8 +1,9 @@
 namespace Inquiry.SqlServer;
 
 /// <summary>
-/// The <c>@LockMode</c> that the <c>AcquireAppLockAsync</c> methods of <see cref="SqlServerInquiryTransactionExtensions"/> pass to
-/// <c>sp_getapplock</c>. The modes follow the SQL Server lock compatibility matrix.
+/// The <c>@LockMode</c> that the <c>AcquireAppLockAsync</c> and <c>AcquireSessionAppLockAsync</c>
+/// methods of <see cref="SqlServerInquiryTransactionExtensions"/> pass to <c>sp_getapplock</c>.
+/// The modes follow the SQL Server lock compatibility matrix.
 /// </summary>
 public enum SqlServerAppLockMode
 {

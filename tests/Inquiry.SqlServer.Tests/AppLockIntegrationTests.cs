@@ -1,13 +1,16 @@
 using System.Diagnostics;
+using Inquiry.DependencyInjection;
+using Inquiry.SqlServer.DependencyInjection;
 using Inquiry.SqlServer.Tests.Fixtures;
 using Inquiry.Transactions;
+using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Inquiry.SqlServer.Tests;
 
 /// <summary>
-/// Runs the <c>AcquireAppLockAsync</c> overloads against a live engine (#611, #638).
-/// Each transaction uses its own DI scope, so it has its own connection.
+/// Runs the <c>AcquireAppLockAsync</c> and <c>AcquireSessionAppLockAsync</c> overloads against a
+/// live engine (#611, #638, #658). Each transaction uses its own DI scope, so it has its own connection.
 /// </summary>
 [Collection(SqlServerCollection.Name)]
 public sealed class AppLockIntegrationTests
@@ -288,6 +291,245 @@ public sealed class AppLockIntegrationTests
         }
 
         Assert.Equal("Exclusive", await Task.Run(() => AcquireInNewTransactionAsync(harness, committed, SqlServerAppLockMode.Exclusive, TimeSpan.Zero)).WaitAsync(_completesWithin));
+    }
+
+    [SkippableFact]
+    public async Task SessionLockSpansMultipleIndependentTransactionsAndBlocksContenders()
+    {
+        Skip.IfNot(_fixture.IsAvailable, _fixture.SkipReason);
+        await using var harness = await SqlServerTestHarness.CreateAsync(_fixture.AdminConnectionString, "AppLock");
+        const string resource = "applock:session-span";
+
+        await using var scope = harness.Services.CreateAsyncScope();
+        var inquiry = scope.ServiceProvider.GetRequiredService<IInquiry>();
+
+        await using (var appLock = await inquiry.AcquireSessionAppLockAsync(resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero))
+        {
+            Assert.Equal(resource, appLock.Resource);
+            Assert.Equal(SqlServerAppLockMode.Exclusive, appLock.Mode);
+
+            // Standalone queries, committed transactions, and rolled-back transactions all run on
+            // independent connections while the dedicated session connection holds the lock.
+            Assert.Equal(1, await inquiry.ExecuteScalarAsync<int>($"SELECT 1"));
+
+            await inquiry.ExecuteInTransactionAsync(async tx =>
+            {
+                Assert.Equal(1, await tx.ExecuteScalarAsync<int>($"SELECT @@TRANCOUNT"));
+            });
+
+            await using (var rolledBack = await inquiry.BeginTransactionAsync())
+            {
+                Assert.Equal(1, await rolledBack.ExecuteScalarAsync<int>($"SELECT @@TRANCOUNT"));
+                await rolledBack.RollbackAsync();
+            }
+
+            // Another session-lock contender times out and respects the requested timeout.
+            var elapsed = Stopwatch.StartNew();
+            var sessionError = await Assert.ThrowsAsync<SqlServerAppLockException>(
+                () => Task.Run(() => AcquireSessionInNewScopeAsync(harness, resource, SqlServerAppLockMode.Exclusive, TimeSpan.FromMilliseconds(500))).WaitAsync(_completesWithin));
+            elapsed.Stop();
+
+            Assert.Equal(SqlServerAppLockFailure.Timeout, sessionError.Failure);
+            Assert.Equal(-1, sessionError.ReturnCode);
+            Assert.Equal(resource, sessionError.Resource);
+            Assert.True(elapsed.Elapsed >= TimeSpan.FromMilliseconds(450), $"The waiter returned after {elapsed.Elapsed}.");
+
+            // A transaction-owned contender is blocked by the same resource too.
+            var txError = await Assert.ThrowsAsync<SqlServerAppLockException>(
+                () => Task.Run(() => AcquireInNewTransactionAsync(harness, resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero)).WaitAsync(_completesWithin));
+            Assert.Equal(SqlServerAppLockFailure.Timeout, txError.Failure);
+        }
+
+        // After disposal the lock is free immediately.
+        await using var nextLock = await inquiry.AcquireSessionAppLockAsync(resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero);
+        Assert.Equal(resource, nextLock.Resource);
+    }
+
+    [SkippableFact]
+    public async Task DisposingSessionLockReleasesImmediatelyWithConnectionPoolingEnabled()
+    {
+        Skip.IfNot(_fixture.IsAvailable, _fixture.SkipReason);
+        await using var harness = await SqlServerTestHarness.CreateAsync(_fixture.AdminConnectionString, "AppLock");
+        const string resource = "applock:session-pooling";
+
+        var pooledConnectionString = new SqlConnectionStringBuilder(harness.ConnectionString)
+        {
+            Pooling = true,
+        }.ToString();
+        await using var services = CreateServices(pooledConnectionString);
+
+        // Open the contender's transaction BEFORE releasing the session lock so the contender keeps
+        // its own physical connection and never checks out the pooled connection that held the lock
+        // (which would otherwise run sp_reset_connection on reuse).
+        await using var contenderScope = services.CreateAsyncScope();
+        await using var contenderTx = await contenderScope.ServiceProvider.GetRequiredService<IInquiry>().BeginTransactionAsync();
+
+        await using var holderScope = services.CreateAsyncScope();
+        var holderInquiry = holderScope.ServiceProvider.GetRequiredService<IInquiry>();
+        await using (await holderInquiry.AcquireSessionAppLockAsync(resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero))
+        {
+            var blocked = await Assert.ThrowsAsync<SqlServerAppLockException>(
+                () => contenderTx.AcquireAppLockAsync(resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero));
+            Assert.Equal(SqlServerAppLockFailure.Timeout, blocked.Failure);
+        }
+
+        // DisposeAsync ran sp_releaseapplock before returning the connection to the pool, so the
+        // already-open contender acquires immediately with TimeSpan.Zero.
+        await contenderTx.AcquireAppLockAsync(resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero);
+        Assert.Equal("Exclusive", await LockModeAsync(contenderTx, resource));
+    }
+
+    [SkippableFact]
+    public async Task SessionLockSharedHoldersCoexistAndBlockExclusive()
+    {
+        Skip.IfNot(_fixture.IsAvailable, _fixture.SkipReason);
+        await using var harness = await SqlServerTestHarness.CreateAsync(_fixture.AdminConnectionString, "AppLock");
+        const string resource = "applock:session-shared";
+
+        await using var scope = harness.Services.CreateAsyncScope();
+        var inquiry = scope.ServiceProvider.GetRequiredService<IInquiry>();
+
+        await using (await inquiry.AcquireSessionAppLockAsync(resource, SqlServerAppLockMode.Shared, TimeSpan.Zero))
+        await using (await inquiry.AcquireSessionAppLockAsync(resource, SqlServerAppLockMode.Shared, TimeSpan.Zero))
+        {
+            var blocked = await Assert.ThrowsAsync<SqlServerAppLockException>(
+                () => inquiry.AcquireSessionAppLockAsync(resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero));
+            Assert.Equal(SqlServerAppLockFailure.Timeout, blocked.Failure);
+        }
+
+        await using var exclusive = await inquiry.AcquireSessionAppLockAsync(resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero);
+        var sharedBlocked = await Assert.ThrowsAsync<SqlServerAppLockException>(
+            () => inquiry.AcquireSessionAppLockAsync(resource, SqlServerAppLockMode.Shared, TimeSpan.Zero));
+        Assert.Equal(SqlServerAppLockFailure.Timeout, sharedBlocked.Failure);
+    }
+
+    [SkippableFact]
+    public async Task SessionLockRefusedAcquireDoesNotLeakPooledConnections()
+    {
+        Skip.IfNot(_fixture.IsAvailable, _fixture.SkipReason);
+        await using var harness = await SqlServerTestHarness.CreateAsync(_fixture.AdminConnectionString, "AppLock");
+        const string resource = "applock:session-no-leak";
+
+        var constrainedPool = new SqlConnectionStringBuilder(harness.ConnectionString)
+        {
+            Pooling = true,
+            MaxPoolSize = 2,
+            ConnectTimeout = 5,
+        }.ToString();
+        await using var services = CreateServices(constrainedPool);
+        await using var scope = services.CreateAsyncScope();
+        var inquiry = scope.ServiceProvider.GetRequiredService<IInquiry>();
+
+        // Holder occupies 1 of 2 pool slots. If any refused acquire leaked its connection, the
+        // pool would exhaust on the second attempt instead of completing all 6.
+        await using (await inquiry.AcquireSessionAppLockAsync(resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero))
+        {
+            for (var i = 0; i < 6; i++)
+            {
+                var error = await Assert.ThrowsAsync<SqlServerAppLockException>(
+                    () => inquiry.AcquireSessionAppLockAsync(resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero));
+                Assert.Equal(SqlServerAppLockFailure.Timeout, error.Failure);
+            }
+        }
+
+        await using var reacquired = await inquiry.AcquireSessionAppLockAsync(resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero);
+        Assert.Equal(resource, reacquired.Resource);
+    }
+
+    [SkippableFact]
+    public async Task SessionLockCancellationStopsTheWaitAndDoesNotLeakLockOrConnection()
+    {
+        Skip.IfNot(_fixture.IsAvailable, _fixture.SkipReason);
+        await using var harness = await SqlServerTestHarness.CreateAsync(_fixture.AdminConnectionString, "AppLock");
+        const string resource = "applock:session-cancel";
+
+        await using var observer = await BeginAsync(harness);
+        await using var scope = harness.Services.CreateAsyncScope();
+        var inquiry = scope.ServiceProvider.GetRequiredService<IInquiry>();
+
+        await using (await inquiry.AcquireSessionAppLockAsync(resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero))
+        {
+            using var cancel = new CancellationTokenSource();
+            var waiting = Task.Run(() => AcquireSessionInNewScopeAsync(harness, resource, SqlServerAppLockMode.Exclusive, Timeout.InfiniteTimeSpan, cancel.Token));
+
+            await WaitUntilBlockedAsync(observer.Transaction, waiting);
+            await cancel.CancelAsync();
+            var error = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting.WaitAsync(_completesWithin));
+            Assert.Equal(cancel.Token, error.CancellationToken);
+        }
+
+        await using var afterCancel = await inquiry.AcquireSessionAppLockAsync(resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero);
+        Assert.Equal(resource, afterCancel.Resource);
+    }
+
+    [SkippableFact]
+    public async Task SessionLockDisposeAsyncIsIdempotentAndDoesNotDisturbNextHolder()
+    {
+        Skip.IfNot(_fixture.IsAvailable, _fixture.SkipReason);
+        await using var harness = await SqlServerTestHarness.CreateAsync(_fixture.AdminConnectionString, "AppLock");
+        const string resource = "applock:session-idempotent";
+
+        await using var scope = harness.Services.CreateAsyncScope();
+        var inquiry = scope.ServiceProvider.GetRequiredService<IInquiry>();
+
+        var first = await inquiry.AcquireSessionAppLockAsync(resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero);
+        await first.DisposeAsync();
+
+        await using var second = await inquiry.AcquireSessionAppLockAsync(resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero);
+
+        // Disposing the first handle again must be a no-op and leave the second handle's lock intact.
+        await first.DisposeAsync();
+
+        var blocked = await Assert.ThrowsAsync<SqlServerAppLockException>(
+            () => inquiry.AcquireSessionAppLockAsync(resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero));
+        Assert.Equal(SqlServerAppLockFailure.Timeout, blocked.Failure);
+    }
+
+    [SkippableFact]
+    public async Task SessionLockAcquiredInsideAmbientTransactionSurvivesTransactionCommit()
+    {
+        Skip.IfNot(_fixture.IsAvailable, _fixture.SkipReason);
+        await using var harness = await SqlServerTestHarness.CreateAsync(_fixture.AdminConnectionString, "AppLock");
+        const string resource = "applock:session-ambient-independent";
+
+        await using var scope = harness.Services.CreateAsyncScope();
+        var inquiry = scope.ServiceProvider.GetRequiredService<IInquiry>();
+
+        SqlServerSessionAppLock appLock;
+        await using (var transaction = await inquiry.BeginTransactionAsync())
+        {
+            appLock = await inquiry.AcquireSessionAppLockAsync(resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero);
+            await transaction.CommitAsync();
+        }
+
+        await using (appLock)
+        {
+            var blocked = await Assert.ThrowsAsync<SqlServerAppLockException>(
+                () => Task.Run(() => AcquireInNewTransactionAsync(harness, resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero)).WaitAsync(_completesWithin));
+            Assert.Equal(SqlServerAppLockFailure.Timeout, blocked.Failure);
+        }
+
+        Assert.Equal("Exclusive", await Task.Run(() => AcquireInNewTransactionAsync(harness, resource, SqlServerAppLockMode.Exclusive, TimeSpan.Zero)).WaitAsync(_completesWithin));
+    }
+
+    private static ServiceProvider CreateServices(string connectionString)
+    {
+        var services = new ServiceCollection();
+        services.AddInquiry();
+        services.AddInquirySqlServer(connectionString);
+        return services.BuildServiceProvider();
+    }
+
+    private static async Task AcquireSessionInNewScopeAsync(
+        SqlServerTestHarness harness,
+        string resource,
+        SqlServerAppLockMode mode,
+        TimeSpan timeout,
+        CancellationToken cancellationToken = default)
+    {
+        await using var scope = harness.Services.CreateAsyncScope();
+        var inquiry = scope.ServiceProvider.GetRequiredService<IInquiry>();
+        await using var appLock = await inquiry.AcquireSessionAppLockAsync(resource, mode, timeout, cancellationToken);
     }
 
     private static async Task<ScopedTransaction> BeginAsync(SqlServerTestHarness harness)
