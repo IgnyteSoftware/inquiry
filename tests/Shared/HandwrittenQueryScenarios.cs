@@ -1,3 +1,4 @@
+using System.Data;
 using Inquiry.Entities;
 using Inquiry.Stores;
 
@@ -16,6 +17,9 @@ public sealed class QueryItem
 
     [InquiryColumn("score")]
     public int Score { get; set; }
+
+    [InquiryColumn("recorded_at")]
+    public DateTime RecordedAt { get; set; }
 }
 
 [InquiryAdHoc]
@@ -36,7 +40,7 @@ public partial class QueryItemStore : InquiryStore<QueryItem>
     [InquiryQuery("SELECT name AS Name, score AS Score" + FromMinScore + " ORDER BY score")]
     public partial Task<IReadOnlyList<QueryItemSummary>> ListAsync(int minScore, CancellationToken cancellationToken = default);
 
-    [InquiryQuery("SELECT score, id, name FROM query_item WHERE id = @id")]
+    [InquiryQuery("SELECT score, id, recorded_at, name FROM query_item WHERE id = @id")]
     public partial Task<QueryItem?> FindAsync(int id, CancellationToken cancellationToken = default);
 
     [InquiryQuery("SELECT COUNT(*)" + FromMinScore)]
@@ -45,19 +49,30 @@ public partial class QueryItemStore : InquiryStore<QueryItem>
     // The parameters are declared in the opposite order to the SQL, so only name binding passes.
     [InquiryQuery("UPDATE query_item SET score = score + @delta WHERE name = @name")]
     public partial Task<int> AddScoreAsync(string name, int delta, CancellationToken cancellationToken = default);
+
+    [InquiryQuery("SELECT name AS Name, score AS Score FROM query_item WHERE name = @name ORDER BY score")]
+    public partial Task<IReadOnlyList<QueryItemSummary>> FindByAnsiNameAsync(
+        [InquiryParameter(DbType = DbType.AnsiString, Length = 50)] string name,
+        CancellationToken cancellationToken = default);
+
+    [InquiryQuery("SELECT name AS Name, score AS Score FROM query_item WHERE recorded_at >= @since ORDER BY score")]
+    public partial Task<IReadOnlyList<QueryItemSummary>> ListSinceAsync(
+        [InquiryParameter(DbType = DbType.DateTime)] DateTime since,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>
-/// Shared live checks for #620. Each <c>[InquiryQuery]</c> return shape runs on the real engine, binds its
-/// parameters by name and joins an active <c>ExecuteInTransactionAsync</c> transaction.
+/// Shared live checks for #620 and #637. Each <c>[InquiryQuery]</c> return shape runs on the real engine,
+/// binds its parameters by name (including declared <see cref="DbType"/> overrides) and joins an active
+/// <c>ExecuteInTransactionAsync</c> transaction.
 /// </summary>
 internal static class HandwrittenQueryScenarios
 {
     private static async Task SeedAsync(QueryItemStore store)
     {
-        await store.InsertAsync(new QueryItem { Id = 1, Name = "alpha", Score = 10 });
-        await store.InsertAsync(new QueryItem { Id = 2, Name = "beta", Score = 20 });
-        await store.InsertAsync(new QueryItem { Id = 3, Name = "gamma", Score = 30 });
+        await store.InsertAsync(new QueryItem { Id = 1, Name = "alpha", Score = 10, RecordedAt = new DateTime(2024, 1, 1, 0, 0, 0, DateTimeKind.Unspecified) });
+        await store.InsertAsync(new QueryItem { Id = 2, Name = "beta", Score = 20, RecordedAt = new DateTime(2024, 1, 2, 0, 0, 0, DateTimeKind.Unspecified) });
+        await store.InsertAsync(new QueryItem { Id = 3, Name = "gamma", Score = 30, RecordedAt = new DateTime(2024, 1, 3, 0, 0, 0, DateTimeKind.Unspecified) });
     }
 
     internal static async Task ReturnShapesBindByNameAsync(QueryItemStore store)
@@ -93,5 +108,20 @@ internal static class HandwrittenQueryScenarios
 
         Assert.Equal("roll back", rollback.Message);
         Assert.Equal(0L, await store.CountAsync(100));
+    }
+
+    internal static async Task DeclaredDbTypeReturnsMatchingRowsAsync(QueryItemStore store)
+    {
+        await SeedAsync(store);
+
+        var byName = await store.FindByAnsiNameAsync("beta");
+        var single = Assert.Single(byName);
+        Assert.Equal(("beta", 20), (single.Name, single.Score));
+        Assert.Empty(await store.FindByAnsiNameAsync("missing"));
+
+        var since = await store.ListSinceAsync(new DateTime(2024, 1, 2, 0, 0, 0, DateTimeKind.Unspecified));
+        Assert.Equal(["beta", "gamma"], since.Select(static row => row.Name));
+        Assert.Equal([20, 30], since.Select(static row => row.Score));
+        Assert.Empty(await store.ListSinceAsync(new DateTime(2024, 1, 4, 0, 0, 0, DateTimeKind.Unspecified)));
     }
 }
