@@ -65,7 +65,7 @@ public sealed partial class AnalyzerReleaseCatalogTests
             .ToArray();
         Assert.DoesNotContain(active, static id => _reservedIds.Contains(id, StringComparer.Ordinal));
 
-        var expectedActive = Enumerable.Range(1, 123)
+        var expectedActive = Enumerable.Range(1, 124)
             .Select(static value => $"INQ{value:000}")
             .Except(_reservedIds, StringComparer.Ordinal)
             .OrderBy(static id => id, StringComparer.Ordinal)

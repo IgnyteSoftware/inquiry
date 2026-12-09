@@ -211,6 +211,10 @@ internal sealed class PostgreSqlSqlBuilder : SqlBuilder
 
     // ---- DDL --------------------------------------------------------------------------------
 
+    // PostgreSQL has no operator that compares a uuid with text, so such a join fails when it runs.
+    public override bool KeyTypesNeverMatch(DbTypeClass first, DbTypeClass second)
+        => (first, second) is (DbTypeClass.Guid, DbTypeClass.String) or (DbTypeClass.String, DbTypeClass.Guid);
+
     /// <summary>PostgreSQL computed columns must be typed and STORED.</summary>
     protected override string RenderComputedColumn(IColumn column)
         => ColumnType(column) + " GENERATED ALWAYS AS (" + column.ComputedExpression + ") STORED";

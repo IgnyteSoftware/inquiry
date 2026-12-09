@@ -100,8 +100,8 @@ public raw-row API would need its own decision.
 | ExecuteInTransactionAsync helpers | Begin, invoke callback, commit, and dispose through the supplied transaction implementation. | Adds the built-in ambient context, state checks, and cleanup behavior. |
 | Transaction Connection / Transaction interop | Defaults throw NotSupportedException. | Exposes borrowed ADO.NET handles while active. |
 
-The default options are also limited: ThrowOnConcurrencyConflict is false, and parameter/batch limits
-use their interface constants. A test double does not inherit configured InquiryOptions automatically.
+The default options are also limited: ThrowOnConcurrencyConflict is false, TimeProvider is
+TimeProvider.System, and parameter/batch limits use their interface constants. A test double does not inherit configured InquiryOptions automatically.
 Cancellation, materialization, error identity, rollback, disposal, and interception are only as real as
 the double's implementation.
 

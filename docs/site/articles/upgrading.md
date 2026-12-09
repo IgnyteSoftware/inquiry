@@ -39,6 +39,7 @@ The [diagnostic repair index](diagnostics.md) has the fix for each ID.
 
 | Diagnostic | What it reports | Fix |
 |---|---|---|
+| `INQ104` | On PostgreSQL, a relation that joins a `uuid` key column to a text key column, when one of the two has a value converter and neither has an explicit `SqlType`, such as a `Guid` converted to `string` on one side only. The query failed when it ran. | Put the same value converter on both key columns, or remove it from both. |
 | `INQ106` | Two properties of an `[InquiryAdHoc]` DTO or `[InquiryProjection]` claim the same column name, without regard to case. | Rename one `[InquiryAdHoc]` property. For a projection, give one property a distinct `[InquiryColumn]` name, or rename it if its column name comes from the property name. |
 | `INQ114` | An `[InquiryStoredProcedure]` method that the target database cannot run. Procedures run on SQL Server and Oracle only. | Remove the method, or call the SQL through `IInquiry`. On Oracle, see [stored procedures](features/stored-procedures.md). |
 | `INQ115` | `[InquiryWhere]` criteria on an operation that ignores them. | Use `[InquirySelectAllByPredicate]` or `[InquiryCount]`, or remove the criteria. |
@@ -56,6 +57,10 @@ New warnings fail builds that treat warnings as errors:
   that generates DDL. Add a `DefaultExpression`, or set `GenerateDdl = false`.
 - `INQ120`, added in `1.0.0-rc.2`: constant handwritten SQL returns no column, or two columns, for a
   property of its result type. See the name-mapping change below.
+- `INQ124`: a relation joins an enum key column that has a value converter to its underlying type to a
+  column that stores the same enum with no converter. The relation misses related rows if the converter
+  changes the stored numbers. Put the same converter on both columns. If the
+  converter keeps the enum's numbers, suppress the warning.
 
 ## 3. Check the mapping changes
 

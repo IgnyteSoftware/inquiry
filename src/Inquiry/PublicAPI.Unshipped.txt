@@ -36,3 +36,6 @@ Inquiry.Stores.InquirySelectOneByFieldAttribute.IncludeDeleted.set -> void
 Inquiry.Stores.InquirySelectOneByFieldAttribute.InquirySelectOneByFieldAttribute(string! field) -> void
 Inquiry.Stores.InquirySelectOneByFieldAttribute.LockMode.get -> Inquiry.Stores.InquiryLockMode
 Inquiry.Stores.InquirySelectOneByFieldAttribute.LockMode.set -> void
+Inquiry.Stores.InquiryParameterAttribute.DbType.get -> System.Data.DbType
+Inquiry.Stores.InquiryParameterAttribute.DbType.set -> void
+Inquiry.IInquiry.TimeProvider.get -> System.TimeProvider!

@@ -418,8 +418,14 @@ public sealed partial class InquiryGeneratorTests
         Assert.Empty(CompileErrors(matching));
     }
 
-    [Fact]
-    public void TypedIdKeyReferencedByAPlainForeignKeyOfTheSameStoredKindReportsNoINQ104()
+    [Theory]
+    [InlineData("Sqlite")]
+    [InlineData("SqlServer")]
+    [InlineData("PostgreSql")]
+    [InlineData("MySql")]
+    [InlineData("MariaDb")]
+    [InlineData("Oracle")]
+    public void TypedIdKeyReferencedByAPlainForeignKeyOfTheSameStoredKindReportsNoINQ104(string dialect)
     {
         // A converter on one side only is fine when both columns store the same kind of value. Typed-ID
         // schemas convert the key to int and keep the foreign key a plain int.
@@ -463,35 +469,221 @@ public sealed partial class InquiryGeneratorTests
             }
             """;
 
-        var result = RunGenerator(source);
+        var result = RunGenerator(source, dialect);
 
         Assert.DoesNotContain(result.RunResult.Diagnostics, static d => d.Id == "INQ104");
         Assert.Contains("_sql_Orders", StoreText(result, "CustomerStore"));
     }
 
-    [Fact]
-    public void ConverterOnOneSideOnlyIsNotJudged()
+    private const string GuidAsTextConverter = """
+        public sealed class GuidAsText : IInquiryValueConverter<global::System.Guid, string>
+        {
+            public string ToProvider(global::System.Guid model) => model.ToString("D").ToUpperInvariant();
+            public global::System.Guid FromProvider(string provider) => global::System.Guid.Parse(provider);
+        }
+        """;
+
+    private const string GradeCodesConverter = """
+        public sealed class GradeCodes : IInquiryValueConverter<Grade, int>
+        {
+            public int ToProvider(Grade model) => model == Grade.Low ? 10 : 20;
+            public Grade FromProvider(int provider) => provider == 10 ? Grade.Low : Grade.High;
+        }
+        """;
+
+    private static string OneSidedConverterSingleKey(string converter, string key, string junctionForeignKey)
+        => EnumStorageSource
+            .Replace("[InquiryTable(\"Posts\")]", converter + "\n[InquiryTable(\"Posts\")]")
+            .Replace("[InquiryKey] public Grade Code { get; set; }", key)
+            .Replace("[InquiryKey(Length = 16), JUNCTION_STORAGE] public Grade Grade { get; set; }", junctionForeignKey);
+
+    // The related key is (TenantId, Code). Only Code has a converter, and only on one side.
+    private static string OneSidedConverterCompositeKey(string converter, string key, string junctionForeignKey)
+        => $$"""
+        using System.Collections.Generic;
+        using System.Threading;
+        using System.Threading.Tasks;
+        using Inquiry.Entities;
+        using Inquiry.Stores;
+
+        namespace Demo;
+
+        public enum Grade { Low = 1, High = 2 }
+
+        {{converter}}
+
+        [InquiryTable("Posts")]
+        public sealed class Post
+        {
+            [InquiryKey] public long Id { get; set; }
+
+            [InquiryManyToMany(typeof(PostItem), nameof(PostItem.PostId), nameof(PostItem.TenantId), nameof(PostItem.Code))]
+            public List<Item> Items { get; set; } = new();
+        }
+
+        [InquiryTable("Items")]
+        public sealed class Item
+        {
+            [InquiryKey] public int TenantId { get; set; }
+            {{key}}
+        }
+
+        [InquiryTable("PostItem")]
+        public sealed class PostItem
+        {
+            [InquiryKey] public long PostId { get; set; }
+            [InquiryKey] public int TenantId { get; set; }
+            {{junctionForeignKey}}
+        }
+
+        public partial class PostStore : InquiryStore<Post>
+        {
+            [InquirySelectAllEager]
+            public partial IAsyncEnumerable<Post> AllWithItemsAsync(CancellationToken cancellationToken = default);
+        }
+        """;
+
+    [Theory]
+    [InlineData("Sqlite", false)]
+    [InlineData("SqlServer", false)]
+    [InlineData("MySql", false)]
+    [InlineData("MariaDb", false)]
+    [InlineData("Oracle", false)]
+    [InlineData("PostgreSql", true)]
+    public void GuidToTextConverterOnOneSideReportsINQ104OnPostgreSqlOnly(string dialect, bool reports)
     {
-        // On SQLite a native Guid key and a Guid foreign key converted to text store the same text, so a
-        // one-sided converter cannot be judged without knowing the provider. It is accepted.
-        var source = EnumStorageSource
-            .Replace("public enum Grade { Low = 1, High = 2 }", """
-                public sealed class GuidAsText : IInquiryValueConverter<global::System.Guid, string>
-                {
-                    public string ToProvider(global::System.Guid model) => model.ToString("D").ToUpperInvariant();
-                    public global::System.Guid FromProvider(string provider) => global::System.Guid.Parse(provider);
-                }
-                """)
-            .Replace("[InquiryKey] public Grade Code { get; set; }", "[InquiryKey] public global::System.Guid Code { get; set; }")
-            .Replace(
-                "[InquiryKey(Length = 16), JUNCTION_STORAGE] public Grade Grade { get; set; }",
-                "[InquiryKey(Length = 36, Converter = typeof(GuidAsText))] public global::System.Guid Grade { get; set; }");
+        // PostgreSQL has no operator that compares a uuid with text. SQLite stores a Guid as text, so
+        // the two columns match there. The other providers are not judged.
+        const string key = "[InquiryKey] public global::System.Guid Code { get; set; }";
+        const string foreignKey = "[InquiryKey(Length = 36, Converter = typeof(GuidAsText))] public global::System.Guid Code { get; set; }";
+        var single = RunGenerator(
+            OneSidedConverterSingleKey(GuidAsTextConverter, key, foreignKey.Replace(" Code ", " Grade ")), dialect);
+        var composite = RunGenerator(OneSidedConverterCompositeKey(GuidAsTextConverter, key, foreignKey), dialect);
+
+        if (!reports)
+        {
+            Assert.DoesNotContain(single.RunResult.Diagnostics, static d => d.Id == "INQ104");
+            Assert.DoesNotContain(composite.RunResult.Diagnostics, static d => d.Id == "INQ104");
+            Assert.Empty(CompileErrors(single));
+            Assert.Empty(CompileErrors(composite));
+            Assert.Contains("_sql_Grades_All", StoreText(single, "PostStore"));
+            Assert.Contains("_sql_Items_All", StoreText(composite, "PostStore"));
+            return;
+        }
+
+        Assert.Contains(
+            "joins 'PostGrade.Grade' (converter Demo.GuidAsText) to 'GradeRow.Code' (no converter)",
+            Assert.Single(single.RunResult.Diagnostics, static d => d.Id == "INQ104").GetMessage(CultureInfo.CurrentCulture),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "joins 'PostItem.Code' (converter Demo.GuidAsText) to 'Item.Code' (no converter)",
+            Assert.Single(composite.RunResult.Diagnostics, static d => d.Id == "INQ104").GetMessage(CultureInfo.CurrentCulture),
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("_sql_Grades", StoreText(single, "PostStore"));
+        Assert.DoesNotContain("_sql_Items", StoreText(composite, "PostStore"));
+    }
+
+    [Fact]
+    public void GuidToTextConverterOnOneSideWithAnExplicitSqlTypeIsNotJudged()
+    {
+        // An explicit SqlType replaces the provider's column type, so the stored type is not known.
+        var result = RunGenerator(
+            OneSidedConverterSingleKey(
+                GuidAsTextConverter,
+                "[InquiryKey(SqlType = \"VARCHAR(36)\")] public global::System.Guid Code { get; set; }",
+                "[InquiryKey(Length = 36, Converter = typeof(GuidAsText))] public global::System.Guid Grade { get; set; }"),
+            "PostgreSql");
+
+        Assert.DoesNotContain(result.RunResult.Diagnostics, static d => d.Id == "INQ104");
+    }
+
+    [Fact]
+    public void EnumConverterOnOneSideJoinedToTheSameEnumStoredNativelyWarnsINQ124AndKeepsTheLoader()
+    {
+        // The converter stores Low as 10 and the other column stores Low as 1, so the join returns no
+        // rows. A converter that keeps the numbers has the same signature, so this cannot be an error.
+        const string native = "[InquiryKey] public Grade Code { get; set; }";
+        const string converted = "[InquiryKey(Converter = typeof(GradeCodes))] public Grade Code { get; set; }";
+
+        var single = RunGenerator(
+            OneSidedConverterSingleKey(GradeCodesConverter, native, converted.Replace(" Code ", " Grade ")));
+        var singleWarning = Assert.Single(single.RunResult.Diagnostics, static d => d.Id == "INQ124");
+        Assert.Equal(DiagnosticSeverity.Warning, singleWarning.Severity);
+        Assert.Contains(
+            "joins 'PostGrade.Grade' (converter Demo.GradeCodes) to 'GradeRow.Code', which stores the same enum with no converter",
+            singleWarning.GetMessage(CultureInfo.CurrentCulture),
+            StringComparison.Ordinal);
+
+        var composite = RunGenerator(OneSidedConverterCompositeKey(GradeCodesConverter, converted, native));
+        Assert.Contains(
+            "joins 'Item.Code' (converter Demo.GradeCodes) to 'PostItem.Code', which stores the same enum with no converter",
+            Assert.Single(composite.RunResult.Diagnostics, static d => d.Id == "INQ124").GetMessage(CultureInfo.CurrentCulture),
+            StringComparison.Ordinal);
+
+        foreach (var (result, loader) in new[] { (single, "_sql_Grades_All"), (composite, "_sql_Items_All") })
+        {
+            Assert.DoesNotContain(result.RunResult.Diagnostics, static d => d.Id == "INQ104");
+            Assert.Empty(CompileErrors(result));
+            Assert.Contains(loader, StoreText(result, "PostStore"));
+        }
+    }
+
+    [Fact]
+    public void EnumConverterOnOneSideOfACollectionRelationWarnsINQ124()
+    {
+        const string source = """
+            using System.Collections.Generic;
+            using Inquiry.Entities;
+
+            namespace Demo;
+
+            public enum Region { North = 1, South = 2 }
+
+            public sealed class RegionCodes : IInquiryValueConverter<Region, int>
+            {
+                public int ToProvider(Region model) => (int)model * 10;
+                public Region FromProvider(int provider) => (Region)(provider / 10);
+            }
+
+            [InquiryTable("Regions")]
+            public sealed class RegionRow
+            {
+                [InquiryKey(Converter = typeof(RegionCodes))] public Region Code { get; set; }
+
+                [InquiryRelation(nameof(Office.Region))]
+                public List<Office> Offices { get; set; } = new();
+            }
+
+            [InquiryTable("Offices")]
+            public sealed class Office
+            {
+                [InquiryKey] public int Id { get; set; }
+                [InquiryColumn] public Region? Region { get; set; }
+            }
+            """;
 
         var result = RunGenerator(source);
 
+        Assert.Contains(
+            "joins 'RegionRow.Code' (converter Demo.RegionCodes) to 'Office.Region', which stores the same enum with no converter",
+            Assert.Single(result.RunResult.Diagnostics, static d => d.Id == "INQ124").GetMessage(CultureInfo.CurrentCulture),
+            StringComparison.Ordinal);
         Assert.DoesNotContain(result.RunResult.Diagnostics, static d => d.Id == "INQ104");
-        Assert.Empty(CompileErrors(result));
-        Assert.Contains("_sql_Grades_All", StoreText(result, "PostStore"));
+    }
+
+    [Theory]
+    [InlineData("[InquiryKey] public int Grade { get; set; }")]
+    [InlineData("[InquiryKey(Length = 16), InquiryEnumAsString] public Grade Grade { get; set; }")]
+    public void EnumKeyConvertedToNumbersReferencedByAnotherStorageReportsNoINQ124(string junctionForeignKey)
+    {
+        // A plain number can hold the converter's numbers, as a typed-ID schema does. Enum names stored
+        // as text against the converter's numbers stay unjudged, as before.
+        var result = RunGenerator(OneSidedConverterSingleKey(
+            GradeCodesConverter,
+            "[InquiryKey(Converter = typeof(GradeCodes))] public Grade Code { get; set; }",
+            junctionForeignKey));
+
+        Assert.DoesNotContain(result.RunResult.Diagnostics, static d => d.Id is "INQ104" or "INQ124");
     }
 
     [Fact]

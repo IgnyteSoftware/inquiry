@@ -217,7 +217,7 @@ public abstract class InquiryGeneratorBase : IIncrementalGenerator
         // These outputs continue in the order the single output stage reported diagnostics: junction synthesis,
         // relations, duplicate materializers, rotating tokens, stores, schema, registration.
         context.RegisterSourceOutput(index, static (spc, all) => EmissionCollector.Publish(spc, all.JunctionDiagnostics, EquatableArray<EmittedSource>.Empty));
-        context.RegisterSourceOutput(relationSlices, static (spc, slice) => ValidateRelations(spc, slice.Entity, slice.CreateLookup()));
+        context.RegisterSourceOutput(relationSlices, (spc, slice) => ValidateRelations(spc, slice.Entity, slice.CreateLookup(), CreateSqlBuilder()));
         context.RegisterSourceOutput(duplicates, (spc, set) => EmitDuplicateMaterializers(spc, set));
         context.RegisterSourceOutput(resolvedTables.Combine(gate), (spc, pair) => ReportRotatingTokens(spc, pair.Left.Entity, pair.Right.Emit));
         context.RegisterSourceOutput(resolvedViews.Combine(gate), (spc, pair) => ReportRotatingTokens(spc, pair.Left.Entity, pair.Right.Emit));
@@ -455,7 +455,7 @@ public abstract class InquiryGeneratorBase : IIncrementalGenerator
     /// side — a reversed relation (INQ058), and a composite-key child (INQ041). A relation whose
     /// child type isn't a mapped entity is left alone (the emit path tolerates it).
     /// </summary>
-    private static void ValidateRelations(SourceProductionContext context, EntityData entity, Dictionary<string, EntityData> mappedEntities)
+    private static void ValidateRelations(SourceProductionContext context, EntityData entity, Dictionary<string, EntityData> mappedEntities, SqlBuilder sqlBuilder)
     {
         foreach (var relation in entity.Relations)
         {
@@ -466,7 +466,7 @@ public abstract class InquiryGeneratorBase : IIncrementalGenerator
                 // key column of the related entity — one for a single-column key, or one per column
                 // for a composite key, paired by position. Each reason reports its own diagnostic so
                 // the message can name the offending type, property, or arity.
-                if (DescribeManyToManyFailure(mappedEntities, entity, relation) is { } diagnostic)
+                if (DescribeManyToManyFailure(mappedEntities, entity, relation, sqlBuilder) is { } diagnostic)
                 {
                     context.ReportDiagnostic(diagnostic);
                 }
@@ -509,9 +509,13 @@ public abstract class InquiryGeneratorBase : IIncrementalGenerator
                     InquiryDiagnosticDescriptors.RelationCompositeChildKey, location,
                     entity.Name, relation.PropertyName, child.Name, child.Keys.Count));
             }
-            else if (StoreProcessor.FindKeyStorageMismatch(entity, relation, child, junction: null) is { } mismatch)
+            else if (StoreProcessor.FindKeyStorageMismatch(entity, relation, child, junction: null, sqlBuilder) is { } mismatch)
             {
                 context.ReportDiagnostic(CreateKeyStorageMismatch(location, entity, relation, mismatch));
+            }
+            else if (StoreProcessor.FindOneSidedEnumConverter(entity, relation, child, junction: null) is { } oneSided)
+            {
+                context.ReportDiagnostic(CreateOneSidedEnumConverter(location, entity, relation, oneSided));
             }
         }
     }
@@ -543,6 +547,19 @@ public abstract class InquiryGeneratorBase : IIncrementalGenerator
             pair.ForeignKeyOwner.Name + "." + pair.ForeignKey.PropertyName, DescribeKeyStorage(pair.ForeignKey),
             pair.KeyOwner.Name + "." + pair.Key.PropertyName, DescribeKeyStorage(pair.Key));
 
+    private static Diagnostic CreateOneSidedEnumConverter(
+        Location? location, EntityData entity, RelationData relation, StoreProcessor.RelationKeyPair pair)
+    {
+        var (converted, convertedOwner, plain, plainOwner) = pair.ForeignKey.Converter is not null
+            ? (pair.ForeignKey, pair.ForeignKeyOwner, pair.Key, pair.KeyOwner)
+            : (pair.Key, pair.KeyOwner, pair.ForeignKey, pair.ForeignKeyOwner);
+        return Diagnostic.Create(
+            InquiryDiagnosticDescriptors.RelationEnumConverterOnOneSide, location,
+            entity.Name, relation.PropertyName,
+            convertedOwner.Name + "." + converted.PropertyName, DescribeKeyStorage(converted),
+            plainOwner.Name + "." + plain.PropertyName);
+    }
+
     private static string DescribeKeyStorage(ColumnData column)
     {
         if (column.Converter is { } converter)
@@ -566,7 +583,7 @@ public abstract class InquiryGeneratorBase : IIncrementalGenerator
     /// reported reason is the one a user has to fix first rather than a downstream consequence of it.
     /// </summary>
     private static Diagnostic? DescribeManyToManyFailure(
-        Dictionary<string, EntityData> mappedEntities, EntityData entity, RelationData relation)
+        Dictionary<string, EntityData> mappedEntities, EntityData entity, RelationData relation, SqlBuilder sqlBuilder)
     {
         var location = relation.Location?.ToLocation();
 
@@ -643,12 +660,15 @@ public abstract class InquiryGeneratorBase : IIncrementalGenerator
                 entity.Name, relation.PropertyName, conflict);
         }
 
-        if (StoreProcessor.FindKeyStorageMismatch(entity, relation, child, junction) is { } mismatch)
+        if (StoreProcessor.FindKeyStorageMismatch(entity, relation, child, junction, sqlBuilder) is { } mismatch)
         {
             return CreateKeyStorageMismatch(location, entity, relation, mismatch);
         }
 
-        return null;
+        // Not a failure: INQ124 is a warning, and the relation is still generated.
+        return StoreProcessor.FindOneSidedEnumConverter(entity, relation, child, junction) is { } oneSided
+            ? CreateOneSidedEnumConverter(location, entity, relation, oneSided)
+            : null;
 
         // Drops the namespace for readability. Only the segment BEFORE any type argument list is scanned:
         // the last '.' in "global::System.Collections.Generic.List<global::Demo.Product>" sits inside the

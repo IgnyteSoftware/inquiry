@@ -35,6 +35,24 @@ The SET exclusion is the load-bearing detail: updating an entity instance you *c
 UPDATE "Documents" SET "Title" = @Title, "ModifiedAt" = @ModifiedAt WHERE "Id" = @Id
 ```
 
+## Clock source
+
+Every timestamp stamp reads the `TimeProvider` registered in dependency injection, through
+`IInquiry.TimeProvider`. `UtcNow` in the table above is that provider's `GetUtcNow()`. When the
+application registers no `TimeProvider`, the stamps use `TimeProvider.System`, which is the system
+clock. Register your own to control the stamps, for example in tests:
+
+```csharp
+services.AddSingleton<TimeProvider>(new FakeTimeProvider(startDateTime));   // Microsoft.Extensions.TimeProvider.Testing
+```
+
+`IInquiry` is scoped and resolves the provider from its own scope on first use, so a scoped
+registration works too. One generated call reads the clock once. An insert stamps `CreatedAt` and
+`ModifiedAt` with the same instant, and a batch or bulk call stamps every item with the instant of the
+call. A `DateTime` column gets the instant's `UtcDateTime`, and a `DateTimeOffset` column gets the
+instant unchanged. A hand-written `IInquiry` test double uses `TimeProvider.System` unless it
+implements the property.
+
 ## Who: `[InquiryCreatedBy]` / `[InquiryModifiedBy]`
 
 The same model, for the *user* instead of the time. Mark `string` properties and the stamps come from an **ambient current-user** value you set once per request:
@@ -81,8 +99,8 @@ public partial Task<int> SetStatusAsync(string status, long id, CancellationToke
 UPDATE [Member] SET [Status] = @Status, [TStamp] = @TStamp, [LastUpdatedBy] = @LastUpdatedBy WHERE [Id] = @Id
 ```
 
-The timestamp is `UtcNow` and the user is `InquiryAuditContext.CurrentUser`, read when the command
-binds its parameters. `[InquirySet]` expression updates stamp the same way. Created columns are never
+The timestamp comes from the [clock source](#clock-source), read when the method is called. The user is
+`InquiryAuditContext.CurrentUser`, read when the command binds its parameters. `[InquirySet]` expression updates stamp the same way. Created columns are never
 written. A method that sets `StampModified = true` and also assigns a modified column, through a
 parameter or `[InquirySet]`, reports [INQ118](../diagnostics.md#inq118). On an entity without modified
 columns the property has no effect, and entity updates always stamp.
@@ -143,7 +161,7 @@ same rules.
 ## Rules and limits
 
 - A timestamp column must be `DateTime`/`DateTimeOffset`; a user column must be `string` (nullable allowed). Combining either with a key, `IsGenerated`, `UseDatabaseDefault`, `[InquirySoftDelete]`, or `[InquiryConcurrencyToken]` is a build-time error (`INQ049` for timestamps, `INQ055` for users). At most one of each per entity (`INQ050` / `INQ056`).
-- Timestamps are generated **client-side in UTC**; user values come from `InquiryAuditContext.CurrentUser` (null when no scope is open). For database-clock stamping, map an ordinary column with `[InquiryColumn(DefaultExpression = ..., UseDatabaseDefault = true)]` instead. `DefaultExpression` alone still sends the property value. See [Database defaults](../entity-mapping.md#database-defaults).
+- Timestamps are generated **client-side in UTC** from the [clock source](#clock-source); user values come from `InquiryAuditContext.CurrentUser` (null when no scope is open). For database-clock stamping, map an ordinary column with `[InquiryColumn(DefaultExpression = ..., UseDatabaseDefault = true)]` instead. `DefaultExpression` alone still sends the property value. See [Database defaults](../entity-mapping.md#database-defaults).
 - **Predicate updates (`[InquiryUpdate]` plus `[InquiryWhere]`) do not touch auditing columns by default** — they update rows without materializing entities. Set `StampModified = true` to stamp the modified columns, as described in [Set-based updates](#set-based-updates). Set-based deletes, soft deletes and restores never stamp them.
 - For a full who/when/what change *history*, see the audit-trail interceptor on the roadmap.
 
