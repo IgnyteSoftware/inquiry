@@ -331,11 +331,12 @@ public abstract class SqlBuilder
 
     /// <summary>
     /// The DbType expression emitted for a <see cref="System.DateTime"/> parameter. Default
-    /// <c>DbType.DateTime2</c> (SqlClient maps <c>DbType.DateTime</c> to the legacy <c>datetime</c> type,
-    /// which can truncate against <c>datetime2</c> columns; Npgsql/SQLite/MySQL treat the two
-    /// equivalently). Oracle overrides this with <c>DbType.DateTime</c> because ODP.NET's
-    /// <c>OracleParameter</c> rejects <c>DbType.DateTime2</c> ("Value does not fall within the expected
-    /// range").
+    /// <c>DbType.DateTime2</c>: SqlClient maps <c>DbType.DateTime</c> to the legacy <c>datetime</c>
+    /// type, which can truncate against <c>datetime2</c> columns, and Npgsql maps
+    /// <c>DbType.DateTime</c> to <c>timestamptz</c> instead of <c>timestamp</c> (SQLite and MySQL
+    /// treat the two equivalently). Oracle overrides this with <c>DbType.DateTime</c> because
+    /// ODP.NET's <c>OracleParameter</c> rejects <c>DbType.DateTime2</c> ("Value does not fall within
+    /// the expected range").
     /// </summary>
     public virtual string DateTimeDbTypeExpression => "global::System.Data.DbType.DateTime2";
 

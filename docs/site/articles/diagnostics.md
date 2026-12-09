@@ -31,16 +31,19 @@ Lowering INQ039 to warning or none project-wide opts those methods into synchron
 NotSupportedException stubs. That is a deliberate unavailable-operation policy, not a repair. It stubs
 only methods that report INQ039, never a method rejected by another error.
 
-Change severity with `<NoWarn>` or with `.editorconfig` or `.globalconfig` severity. `#pragma warning
-disable` has no effect on diagnostics from the Inquiry source generators, at any severity. Only INQ048
-and INQ120 come from analyzers, so they are the only Inquiry IDs a pragma can suppress.
+Change severity for diagnostics from the Inquiry source generators with `<NoWarn>` or `.globalconfig`
+(`is_global = true`). Generator diagnostics are reported without a syntax tree, so neither `#pragma
+warning disable` nor a file section of `.editorconfig` (such as `[*.cs]`) applies to them, at any
+severity. Only INQ048 and INQ120 come from analyzers, so they are the only Inquiry IDs that a pragma or
+a `.editorconfig` file section can configure.
 
 INQ048 is a SQL-injection warning. Suppress it locally only after verifying that dynamic SQL cannot
 contain untrusted values or identifiers. Bind values with InquirySql.Sql or the FormattableString APIs.
-DDL lints INQ061, INQ062, INQ064, INQ066, and INQ067 are disabled by default. Enable them deliberately:
+DDL lints INQ061, INQ062, INQ064, INQ066, and INQ067 are disabled by default. Enable them deliberately
+in a `.globalconfig` file:
 
 ```ini
-[*.cs]
+is_global = true
 dotnet_diagnostic.INQ061.severity = warning
 ```
 
