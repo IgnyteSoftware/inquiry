@@ -143,6 +143,87 @@ public sealed partial class InquiryGeneratorTests
         Assert.DoesNotContain(result.Compilation.GetDiagnostics(), static diagnostic => diagnostic.Id is "CS8604" or "CS8620");
     }
 
+    // A nullable reference column returned as a non-nullable list reports no Inquiry diagnostic,
+    // omits the null-forgiving operator on StrongBox<T>.Value, and keeps the compiler's CS8604 warning.
+    [Fact]
+    public void NullableReferenceColumnInNonNullableListReturnKeepsNullableWarning()
+    {
+        var result = RunGenerator("""
+            using System.Collections.Generic;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Inquiry.Entities;
+            using Inquiry.Stores;
+
+            namespace Demo;
+
+            [InquiryTable("Note")]
+            public sealed class Note
+            {
+                [InquiryKey]
+                public long Id { get; set; }
+
+                [InquiryColumn]
+                public string Category { get; set; } = string.Empty;
+
+                [InquiryColumn]
+                public string? Summary { get; set; }
+            }
+
+            public partial class NoteStore : InquiryStore<Note>
+            {
+                [InquiryUpdate]
+                [InquiryWhere("Category")]
+                public partial Task<IReadOnlyList<string>> SetSummaryAsync(string? summary, string category, CancellationToken cancellationToken = default);
+            }
+            """);
+        var text = GeneratedStoreText(result, "NoteStore.InquiryStore.g.cs");
+
+        Assert.Empty(result.RunResult.Diagnostics);
+        AssertCompiles(result);
+        Assert.Contains("global::System.Runtime.CompilerServices.StrongBox<string?>", text);
+        Assert.Contains("_values.Add(_rows[_i].Value);", text);
+        Assert.DoesNotContain("_values.Add(_rows[_i].Value!);", text);
+        Assert.Contains(result.Compilation.GetDiagnostics(), static diagnostic => diagnostic.Id == "CS8604");
+    }
+
+    [Fact]
+    public void NullableValueColumnInNonNullableListReturnReportsINQ096()
+    {
+        var result = RunGenerator("""
+            using System.Collections.Generic;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Inquiry.Entities;
+            using Inquiry.Stores;
+
+            namespace Demo;
+
+            [InquiryTable("Note")]
+            public sealed class Note
+            {
+                [InquiryKey]
+                public long Id { get; set; }
+
+                [InquiryColumn]
+                public string Category { get; set; } = string.Empty;
+
+                [InquiryColumn]
+                public int? Score { get; set; }
+            }
+
+            public partial class NoteStore : InquiryStore<Note>
+            {
+                [InquiryUpdate]
+                [InquiryWhere("Category")]
+                public partial Task<IReadOnlyList<int>> SetScoreAsync(int? score, string category, CancellationToken cancellationToken = default);
+            }
+            """);
+
+        var diagnostic = Assert.Single(result.RunResult.Diagnostics, static d => d.Id == "INQ096");
+        Assert.Contains("does not match updated column 'Score' of type 'int?'", diagnostic.GetMessage(System.Globalization.CultureInfo.InvariantCulture));
+    }
+
     [Theory]
     [InlineData("MySql")]
     [InlineData("MariaDb")]
