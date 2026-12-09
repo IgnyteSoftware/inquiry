@@ -1,10 +1,12 @@
 namespace Inquiry.SqlServer;
 
 /// <summary>
-/// Thrown by the <c>AcquireAppLockAsync</c> methods of <see cref="SqlServerInquiryTransactionExtensions"/> when <c>sp_getapplock</c>
-/// returns a negative result, so the transaction did not get the requested mode. A lock that the
-/// transaction already held on the resource, such as a <c>Shared</c> lock it tried to convert to
-/// <c>Exclusive</c>, stays held. The transaction stays open; the caller decides whether to roll it back.
+/// Thrown by the <c>AcquireAppLockAsync</c> and <c>AcquireSessionAppLockAsync</c> methods of
+/// <see cref="SqlServerInquiryTransactionExtensions"/> when <c>sp_getapplock</c> returns a negative
+/// result, so the caller did not get the requested mode. For a transaction-owned lock, any lock the
+/// transaction already held on the resource (such as a <c>Shared</c> lock it tried to convert to
+/// <c>Exclusive</c>) stays held and the transaction stays open. For a session-owned lock, the
+/// dedicated connection opened for the request is closed before this exception is thrown.
 /// </summary>
 public sealed class SqlServerAppLockException : Exception
 {

@@ -148,6 +148,10 @@ internal sealed class DefaultInquiry : IInquiry
         }
     }
 
+    // Exposes the configured connection factory to provider extensions (e.g. SQL Server session
+    // application locks) so dedicated connections reuse access tokens, failover, and retry policies.
+    internal IInquiryConnectionFactory ConnectionFactory => _connectionFactory;
+
     private static ObjectDisposedException CreateClosedAmbientTransactionException()
         => new(
             "Inquiry ambient transaction",

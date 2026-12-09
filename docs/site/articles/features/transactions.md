@@ -244,11 +244,61 @@ to both. The `IInquiry` overload throws `InvalidOperationException` when no Inqu
 active on the current async flow, and sends no SQL. It needs the built-in `IInquiry`: another
 implementation throws `NotSupportedException`.
 
-SQL Server releases the lock when the transaction commits or rolls back. A lock acquired through a
+SQL Server releases a transaction-owned lock when the transaction commits or rolls back. A lock acquired through a
 savepoint handle, or through `IInquiry` inside a nested transaction, belongs to the outer transaction. If that savepoint rolls back, SQL Server also
 releases a lock first acquired after the savepoint. It does not undo a mode change: a `Shared` lock
 taken before the savepoint and converted to `Exclusive` after it stays `Exclusive` until the
-transaction ends. There is no release method, and session-owned locks are not supported.
+transaction ends. Transaction-owned locks have no explicit release method.
+
+### Session-owned application locks
+
+When coordination must span multiple independent transactions — for example, a migration runner
+holding an exclusive lock across permission probes, per-script transactions, and verification — call
+`AcquireSessionAppLockAsync` on `IInquiry`:
+
+```csharp
+using Inquiry.SqlServer;
+
+await using var appLock = await inquiry.AcquireSessionAppLockAsync(
+    "migrations:app",
+    SqlServerAppLockMode.Exclusive,
+    TimeSpan.FromSeconds(30),
+    cancellationToken);
+
+// Independent queries and transactions run on their own connections while appLock holds the session lock.
+await VerifyPermissionsAsync(inquiry, cancellationToken);
+await inquiry.ExecuteInTransactionAsync(async tx =>
+{
+    await ApplyScriptAsync(tx, cancellationToken);
+}, cancellationToken: cancellationToken);
+```
+
+`AcquireSessionAppLockAsync` opens and pins a dedicated SQL Server connection through Inquiry's
+configured connection factory (so access-token providers, retry policies, failover, and Aspire
+connection strings apply automatically) and runs `sp_getapplock` with `@LockOwner = N'Session'`. It
+does not require or enlist in an ambient Inquiry transaction; it throws `NotSupportedException` if
+`IInquiry` is not the built-in implementation or if its connection factory returns a connection
+other than `SqlConnection` (a wrapped connection cannot be safely discarded from its pool on failure).
+
+The returned `SqlServerSessionAppLock` exposes `Resource` and `Mode` and implements
+`IAsyncDisposable`:
+
+- **Clean release before pooling:** `DisposeAsync` runs `sys.sp_releaseapplock` with
+  `@LockOwner = N'Session'` on the pinned connection before closing it. In SQL Server connection
+  pooling, closing a connection does not run `sp_reset_connection` until that connection is checked
+  out again, so releasing the lock first ensures another caller can acquire the resource immediately.
+- **Release failure safety:** if `sp_releaseapplock` fails (for example, the connection broke or
+  returned a negative code), Inquiry clears the connection pool before disposing the connection so a
+  session that might still hold the lock is closed physically rather than parked idle in the pool,
+  and propagates the failure.
+- **Refused acquire and cancellation:** if `sp_getapplock` returns a negative code (`-1`, `-2`,
+  `-3`, `-999`), the dedicated connection is closed before `SqlServerAppLockException` is thrown. If
+  cancellation or an execution error interrupts `sp_getapplock`, the pool is cleared before disposal
+  so a lock granted in the cancellation window cannot leak into the pool.
+- **Idempotent disposal:** calling `DisposeAsync` more than once is safe; concurrent calls await the
+  same release, and subsequent calls complete without issuing another command.
+
+### Parameters, return codes, and modes
 
 `resource` is 1 to 255 characters. SQL Server compares the name binary, so it is case-sensitive.
 `timeout` is how long to wait: `TimeSpan.Zero` does not wait, and `Timeout.InfiniteTimeSpan` waits
@@ -267,11 +317,12 @@ Each `sp_getapplock` return code has one outcome:
 | `-3` | Chosen as a deadlock victim. Throws `SqlServerAppLockException` with `Failure = Deadlock`. |
 | `-999` | SQL Server rejected the parameters or the call. Throws `SqlServerAppLockException` with `Failure = InvalidRequest`. |
 
-`SqlServerAppLockException` also exposes `Resource` and the raw `ReturnCode`. The exception means the
-transaction did not get the requested mode. A lock it already held on the resource stays held: a
-failed conversion from `Shared` to `Exclusive` keeps the `Shared` lock. The transaction stays
-open after the exception, with the locks it already holds, so roll it back or let
-`ExecuteInTransactionAsync` roll it back. When the caller's cancellation token stops the wait, the
+`SqlServerAppLockException` also exposes `Resource` and the raw `ReturnCode`. For a
+transaction-owned lock, the exception means the transaction did not get the requested mode: a lock
+it already held on the resource stays held (a failed conversion from `Shared` to `Exclusive` keeps
+the `Shared` lock) and the transaction stays open, so roll it back or let
+`ExecuteInTransactionAsync` roll it back. For a session-owned lock, the dedicated connection is
+closed before the exception is thrown. When the caller's cancellation token stops the wait, the
 call throws `OperationCanceledException`, as described in [Errors](../error-contracts.md).
 
 The `-3` outcome applies when SQL Server chooses this lock request as the deadlock victim, also in a
