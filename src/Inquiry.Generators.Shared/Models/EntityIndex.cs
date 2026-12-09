@@ -98,19 +98,115 @@ internal sealed class EntityIndex : IEquatable<EntityIndex>
 
     /// <summary>One relation slice per mapped entity, in the order relation validation reports.</summary>
     public ImmutableArray<RelationSlice> RelationSlices()
-        => Winners.Select(entity => new RelationSlice(entity, Lookup(entity.Relations.AsImmutableArray()
-            .SelectMany(static relation => new[] { relation.ChildEntityFullyQualifiedName, relation.JunctionEntityFullyQualifiedName }))))
-            .ToImmutableArray();
+    {
+        if (Winners.IsEmpty)
+        {
+            return ImmutableArray<RelationSlice>.Empty;
+        }
+
+        var slices = ImmutableArray.CreateBuilder<RelationSlice>(Winners.Length);
+        foreach (var entity in Winners)
+        {
+            if (entity.Relations.Count == 0)
+            {
+                slices.Add(new RelationSlice(entity, EquatableArray<EntityData>.Empty));
+                continue;
+            }
+
+            slices.Add(new RelationSlice(entity, LookupRelations(entity.Relations)));
+        }
+
+        return slices.MoveToImmutable();
+    }
+
+    private EquatableArray<EntityData> LookupRelations(EquatableArray<RelationData> relations)
+    {
+        HashSet<string>? seen = null;
+        ImmutableArray<EntityData>.Builder? result = null;
+        string? firstName = null;
+        foreach (var relation in relations)
+        {
+            TryAddEntity(relation.ChildEntityFullyQualifiedName, ref firstName, ref seen, ref result);
+            if (relation.JunctionEntityFullyQualifiedName is { } junctionName)
+            {
+                TryAddEntity(junctionName, ref firstName, ref seen, ref result);
+            }
+        }
+
+        return result is null ? EquatableArray<EntityData>.Empty : new EquatableArray<EntityData>(result.ToImmutable());
+    }
+
+    private void TryAddEntity(
+        string name,
+        ref string? firstName,
+        ref HashSet<string>? seen,
+        ref ImmutableArray<EntityData>.Builder? result)
+    {
+        if (firstName is null)
+        {
+            firstName = name;
+        }
+        else if (seen is null)
+        {
+            if (string.Equals(firstName, name, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            seen = new HashSet<string>(StringComparer.Ordinal) { firstName, name };
+        }
+        else if (!seen.Add(name))
+        {
+            return;
+        }
+
+        if (Mapped.TryGetValue(name, out var entity))
+        {
+            result ??= ImmutableArray.CreateBuilder<EntityData>();
+            result.Add(entity);
+        }
+    }
 
     /// <summary>Synthesized junctions, which rotating-token diagnostics check after the declared entities.</summary>
     public EquatableArray<EntityData> SynthesizedJunctions()
-        => Entities.AsImmutableArray().Skip(DeclaredCount).Where(static entity => entity.IsMapped).ToImmutableArray();
+    {
+        var all = Entities.AsImmutableArray();
+        if (DeclaredCount >= all.Length)
+        {
+            return EquatableArray<EntityData>.Empty;
+        }
+
+        var builder = ImmutableArray.CreateBuilder<EntityData>(all.Length - DeclaredCount);
+        for (var i = DeclaredCount; i < all.Length; i++)
+        {
+            if (all[i].IsMapped)
+            {
+                builder.Add(all[i]);
+            }
+        }
+
+        return builder.Count == 0 ? EquatableArray<EntityData>.Empty : new EquatableArray<EntityData>(builder.ToImmutable());
+    }
 
     /// <summary>Registration facts for mapped entities. Synthesized junctions have no CLR type to register.</summary>
     public EquatableArray<EntityRegistration> Registrations()
-        => Winners.Where(static entity => !entity.IsSynthesizedJunction)
-            .Select(static entity => new EntityRegistration(entity.FullyQualifiedName, entity.ClassMaterializerFullName))
-            .ToImmutableArray();
+    {
+        if (Winners.IsEmpty)
+        {
+            return EquatableArray<EntityRegistration>.Empty;
+        }
+
+        var builder = ImmutableArray.CreateBuilder<EntityRegistration>(Winners.Length);
+        foreach (var entity in Winners)
+        {
+            if (!entity.IsSynthesizedJunction)
+            {
+                builder.Add(new EntityRegistration(entity.FullyQualifiedName, entity.ClassMaterializerFullName));
+            }
+        }
+
+        return new EquatableArray<EntityRegistration>(builder.ToImmutable());
+    }
 
     /// <summary>The mapped entities with the given names, each once, in first-seen order. Unmapped names are skipped.</summary>
     public EquatableArray<EntityData> Lookup(IEnumerable<string?> names)

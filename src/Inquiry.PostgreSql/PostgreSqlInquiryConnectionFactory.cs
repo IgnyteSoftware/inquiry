@@ -127,19 +127,19 @@ internal sealed class PostgreSqlInquiryConnectionFactory : IInquiryConnectionFac
         _ => null,
     };
 
-    private async ValueTask<DbConnection> OpenCoreAsync(string connectionString, CancellationToken cancellationToken)
+    private ValueTask<DbConnection> OpenCoreAsync(string connectionString, CancellationToken cancellationToken)
     {
         // The failover opener and retry opener route through this string-keyed entry point; map the
         // string back to the data source built for it. Only the primary and (optional) failover strings
         // ever reach here, so an ordinal compare is sufficient.
-        var dataSource = _failoverDataSource is not null
+        DbDataSource dataSource = _failoverDataSource is not null
             && !string.Equals(connectionString, _connectionString, StringComparison.Ordinal)
                 ? _failoverDataSource
                 : _primaryDataSource;
 
         // NpgsqlDataSource.OpenConnectionAsync pulls from the pool and disposes the connection itself on
         // open failure, so the explicit try/dispose the raw-connection path needed is no longer required.
-        return await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        return dataSource.OpenConnectionAsync(cancellationToken);
     }
 
     /// <summary>Disposes the underlying data source(s), draining their connection pools.</summary>

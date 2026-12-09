@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using Inquiry.Commands;
 using Inquiry.Pipeline;
 
 namespace Inquiry.Transactions;
@@ -13,8 +14,8 @@ internal sealed class InquiryTransaction : InquiryTransactionBase
     private readonly DbConnection _connection;
     private readonly DbTransaction _transaction;
     private readonly TransactedInquiryRequestPipeline _pipeline;
-    private readonly Action _onDetach;
-    private readonly Action _onClose;
+    private readonly DefaultInquiry _owner;
+    private readonly DefaultInquiry.AmbientTransactionSlot _slot;
     private readonly Lock _lifecycleLock = new();
     private static readonly TimeSpan _cleanupTimeout = TimeSpan.FromSeconds(5);
     private int _closed;
@@ -26,15 +27,14 @@ internal sealed class InquiryTransaction : InquiryTransactionBase
         DbTransaction transaction,
         TransactedInquiryRequestPipeline pipeline,
         DefaultInquiry inquiry,
-        Action onDetach,
-        Action onClose)
+        DefaultInquiry.AmbientTransactionSlot slot)
         : base(inquiry, pipeline)
     {
         _connection = connection;
         _transaction = transaction;
         _pipeline = pipeline;
-        _onDetach = onDetach;
-        _onClose = onClose;
+        _owner = inquiry;
+        _slot = slot;
     }
 
     /// <inheritdoc />
@@ -80,9 +80,9 @@ internal sealed class InquiryTransaction : InquiryTransactionBase
         {
             ThrowIfClosed();
             var lease = _pipeline.EnterTerminalOperation(); // fail-fast while busy, without poisoning the handle
-            _onDetach();
+            _owner.DetachAmbientSlot(_slot);
             Close();
-            return _terminalTask = CompleteTerminalAsync(lease, commit: true, cancellationToken);
+            return _terminalTask = StartTerminalAsync(lease, commit: true, cancellationToken);
         }
     }
 
@@ -93,9 +93,9 @@ internal sealed class InquiryTransaction : InquiryTransactionBase
         {
             ThrowIfClosed();
             var lease = _pipeline.EnterTerminalOperation();
-            _onDetach();
+            _owner.DetachAmbientSlot(_slot);
             Close();
-            return _terminalTask = CompleteTerminalAsync(lease, commit: false, cancellationToken);
+            return _terminalTask = StartTerminalAsync(lease, commit: false, cancellationToken);
         }
     }
 
@@ -106,14 +106,14 @@ internal sealed class InquiryTransaction : InquiryTransactionBase
         {
             if (_disposeTask is not null)
             {
-                _onDetach();
+                _owner.DetachAmbientSlot(_slot);
                 return new ValueTask(_disposeTask);
             }
 
             if (_terminalTask is null)
             {
                 var lease = _pipeline.EnterTerminalOperation(); // busy disposal is rejected and retryable
-                _onDetach();
+                _owner.DetachAmbientSlot(_slot);
                 Close();
                 _terminalTask = CompleteDisposalAsync(lease);
                 _disposeTask = _terminalTask;
@@ -124,29 +124,60 @@ internal sealed class InquiryTransaction : InquiryTransactionBase
             // ordinary resource cleanup. A failed terminal operation already performed its bounded
             // rollback/cleanup and owns that aggregate failure, so disposal only observes it.
             // A helper can close the shared transaction without clearing its caller's async context.
-            _onDetach();
+            _owner.DetachAmbientSlot(_slot);
+            if (_terminalTask.IsCompletedSuccessfully)
+            {
+                var syncTask = TryDisposeResourcesSynchronously();
+                if (ReferenceEquals(syncTask, Task.CompletedTask))
+                {
+                    _disposeTask = Task.CompletedTask;
+                    return default;
+                }
+
+                _disposeTask = syncTask;
+                return new ValueTask(syncTask);
+            }
+
             _disposeTask = DisposeAfterTerminalAsync(_terminalTask);
             return new ValueTask(_disposeTask);
         }
     }
 
-    private async Task CompleteTerminalAsync(
+    private Task StartTerminalAsync(
         TransactedInquiryRequestPipeline.InFlightLease lease,
         bool commit,
         CancellationToken cancellationToken)
+    {
+        Task providerTask;
+        try
+        {
+            providerTask = commit
+                ? _transaction.CommitAsync(cancellationToken)
+                : _transaction.RollbackAsync(cancellationToken);
+        }
+        catch (Exception primaryFailure)
+        {
+            return HandleTerminalFailureAsync(lease, primaryFailure);
+        }
+
+        if (providerTask.IsCompletedSuccessfully)
+        {
+            lease.Dispose();
+            return Task.CompletedTask;
+        }
+
+        return CompleteTerminalAsync(lease, providerTask);
+    }
+
+    private async Task CompleteTerminalAsync(
+        TransactedInquiryRequestPipeline.InFlightLease lease,
+        Task providerTask)
     {
         using (lease)
         {
             try
             {
-                if (commit)
-                {
-                    await _transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-                }
-                else
-                {
-                    await _transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
-                }
+                await providerTask.ConfigureAwait(false);
             }
             catch (Exception primaryFailure)
             {
@@ -155,6 +186,119 @@ internal sealed class InquiryTransaction : InquiryTransactionBase
                 ThrowFailures(failures, "The transaction terminal operation failed and provider cleanup also reported errors.");
             }
         }
+    }
+
+    private async Task HandleTerminalFailureAsync(
+        TransactedInquiryRequestPipeline.InFlightLease lease,
+        Exception primaryFailure)
+    {
+        using (lease)
+        {
+            var failures = new List<Exception> { primaryFailure };
+            await RollbackAndCleanupBoundedAsync(failures).ConfigureAwait(false);
+            ThrowFailures(failures, "The transaction terminal operation failed and provider cleanup also reported errors.");
+        }
+    }
+
+    /// <summary>
+    /// Disposes transaction and connection synchronously when both complete immediately without
+    /// error; returns <see cref="Task.CompletedTask"/> on full synchronous success, or a
+    /// <see cref="Task"/> representing remaining async work or cleanup failures.
+    /// </summary>
+    private Task TryDisposeResourcesSynchronously()
+    {
+        List<Exception>? failures = null;
+        try
+        {
+            var txDispose = _transaction.DisposeAsync();
+            if (!txDispose.IsCompletedSuccessfully)
+            {
+                return DisposeAfterTransactionDisposeAsync(txDispose);
+            }
+
+            txDispose.GetAwaiter().GetResult();
+        }
+        catch (Exception exception)
+        {
+            failures = InquiryCleanup.Add(failures, exception);
+        }
+
+        try
+        {
+            var connDispose = _connection.DisposeAsync();
+            if (!connDispose.IsCompletedSuccessfully)
+            {
+                return DisposeAfterConnectionDisposeAsync(connDispose, failures);
+            }
+
+            connDispose.GetAwaiter().GetResult();
+        }
+        catch (Exception exception)
+        {
+            failures = InquiryCleanup.Add(failures, exception);
+        }
+
+        if (failures is null)
+        {
+            return Task.CompletedTask;
+        }
+
+        return ThrowFailuresTask(failures, "The database transaction completed successfully, but provider resource cleanup failed.");
+    }
+
+    private async Task DisposeAfterTransactionDisposeAsync(ValueTask txDispose)
+    {
+        var failures = new List<Exception>();
+        var transactionDisposeTask = txDispose.AsTask();
+        try
+        {
+            await transactionDisposeTask.WaitAsync(_cleanupTimeout).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            failures.Add(new TimeoutException(
+                $"Provider transaction disposal did not complete within {_cleanupTimeout.TotalSeconds:0} seconds; connection cleanup will continue sequentially in the background."));
+            _ = ContinueConnectionCleanupAsync(transactionDisposeTask);
+            ThrowFailures(failures, "The database transaction completed successfully, but provider resource cleanup failed.");
+            return;
+        }
+        catch (Exception exception)
+        {
+            failures.Add(exception);
+        }
+
+        await DisposeConnectionBoundedAsync(failures).ConfigureAwait(false);
+        ThrowFailures(failures, "The database transaction completed successfully, but provider resource cleanup failed.");
+    }
+
+    private static async Task DisposeAfterConnectionDisposeAsync(ValueTask connDispose, List<Exception>? existingFailures)
+    {
+        var failures = existingFailures ?? new List<Exception>();
+        var connectionDisposeTask = connDispose.AsTask();
+        try
+        {
+            await connectionDisposeTask.WaitAsync(_cleanupTimeout).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            failures.Add(new TimeoutException(
+                $"Provider connection disposal did not complete within {_cleanupTimeout.TotalSeconds:0} seconds; it will continue in the background."));
+            _ = ObserveBackgroundAsync(connectionDisposeTask);
+        }
+        catch (Exception exception)
+        {
+            failures.Add(exception);
+        }
+
+        ThrowFailures(failures, "The database transaction completed successfully, but provider resource cleanup failed.");
+    }
+
+    private static Task ThrowFailuresTask(List<Exception> failures, string aggregateMessage)
+    {
+        var exception = failures.Count == 1
+            ? failures[0]
+            : new AggregateException(aggregateMessage, failures);
+        return Task.FromException(exception);
     }
 
     private async Task CompleteDisposalAsync(TransactedInquiryRequestPipeline.InFlightLease lease)
@@ -362,6 +506,6 @@ internal sealed class InquiryTransaction : InquiryTransactionBase
         }
 
         _pipeline.MarkClosed();
-        _onClose();
+        _slot.Close();
     }
 }

@@ -18,6 +18,7 @@ public static class InquiryCommandResources
     private static readonly ConditionalWeakTable<DbCommand, ResourceSet> _resources = new();
     private static readonly Lock _resourceSignalGate = new();
     private static readonly WeakReference<DbCommand>[]?[] _resourceSignals = new WeakReference<DbCommand>[ResourceSignalMask + 1][];
+    private static int _activeResourceCount;
 
     internal static void Register(DbCommand command, IInquiryExecutionResource resource)
         => _resources.GetValue(command, static key => new ResourceSet(key)).Add(resource);
@@ -62,6 +63,11 @@ public static class InquiryCommandResources
 
     internal static bool HasResourceSignal(DbCommand command)
     {
+        if (Volatile.Read(ref _activeResourceCount) == 0)
+        {
+            return false;
+        }
+
         var signals = Volatile.Read(ref _resourceSignals[GetSignalIndex(command)]);
         if (signals is null)
         {
@@ -86,27 +92,91 @@ public static class InquiryCommandResources
     /// The primary exception is not rethrown here unless cleanup also fails; the caller's active throw
     /// retains its original stack. Cleanup failures are appended after the primary in execution order.
     /// </summary>
-    internal static async ValueTask DisposeExecutionAsync(
+    internal static ValueTask DisposeExecutionAsync(
         DbCommand command,
         DbDataReader? reader,
         DbConnection? ownedConnection,
         Exception? primaryException)
     {
         List<Exception>? cleanupExceptions = null;
-        try
+        if (reader is not null)
         {
-            if (reader is not null)
+            try
             {
-                await reader.DisposeAsync().ConfigureAwait(false);
+                var readerDispose = reader.DisposeAsync();
+                if (!readerDispose.IsCompletedSuccessfully)
+                {
+                    return DisposeExecutionAfterReaderAsync(readerDispose, command, ownedConnection, primaryException, cleanupExceptions);
+                }
+
+                readerDispose.GetAwaiter().GetResult();
+            }
+            catch (Exception exception)
+            {
+                cleanupExceptions = InquiryCleanup.Add(cleanupExceptions, exception);
             }
         }
-        catch (Exception exception) { cleanupExceptions = InquiryCleanup.Add(cleanupExceptions, exception); }
+
         try
         { Dispose(command); }
         catch (Exception exception) { cleanupExceptions = InquiryCleanup.Add(cleanupExceptions, exception); }
+
+        try
+        {
+            var commandDispose = command.DisposeAsync();
+            if (!commandDispose.IsCompletedSuccessfully)
+            {
+                return DisposeExecutionAfterCommandAsync(commandDispose, ownedConnection, primaryException, cleanupExceptions);
+            }
+
+            commandDispose.GetAwaiter().GetResult();
+        }
+        catch (Exception exception)
+        {
+            cleanupExceptions = InquiryCleanup.Add(cleanupExceptions, exception);
+        }
+
+        if (ownedConnection is not null)
+        {
+            try
+            {
+                var connectionDispose = ownedConnection.DisposeAsync();
+                if (!connectionDispose.IsCompletedSuccessfully)
+                {
+                    return DisposeExecutionAfterConnectionAsync(connectionDispose, primaryException, cleanupExceptions);
+                }
+
+                connectionDispose.GetAwaiter().GetResult();
+            }
+            catch (Exception exception)
+            {
+                cleanupExceptions = InquiryCleanup.Add(cleanupExceptions, exception);
+            }
+        }
+
+        ThrowCleanupIfNeeded(primaryException, cleanupExceptions);
+        return default;
+    }
+
+    private static async ValueTask DisposeExecutionAfterReaderAsync(
+        ValueTask readerDispose,
+        DbCommand command,
+        DbConnection? ownedConnection,
+        Exception? primaryException,
+        List<Exception>? cleanupExceptions)
+    {
+        try
+        { await readerDispose.ConfigureAwait(false); }
+        catch (Exception exception) { cleanupExceptions = InquiryCleanup.Add(cleanupExceptions, exception); }
+
+        try
+        { Dispose(command); }
+        catch (Exception exception) { cleanupExceptions = InquiryCleanup.Add(cleanupExceptions, exception); }
+
         try
         { await command.DisposeAsync().ConfigureAwait(false); }
         catch (Exception exception) { cleanupExceptions = InquiryCleanup.Add(cleanupExceptions, exception); }
+
         try
         {
             if (ownedConnection is not null)
@@ -115,6 +185,50 @@ public static class InquiryCommandResources
             }
         }
         catch (Exception exception) { cleanupExceptions = InquiryCleanup.Add(cleanupExceptions, exception); }
+
+        ThrowCleanupIfNeeded(primaryException, cleanupExceptions);
+    }
+
+    private static async ValueTask DisposeExecutionAfterCommandAsync(
+        ValueTask commandDispose,
+        DbConnection? ownedConnection,
+        Exception? primaryException,
+        List<Exception>? cleanupExceptions)
+    {
+        try
+        { await commandDispose.ConfigureAwait(false); }
+        catch (Exception exception) { cleanupExceptions = InquiryCleanup.Add(cleanupExceptions, exception); }
+
+        try
+        {
+            if (ownedConnection is not null)
+            {
+                await ownedConnection.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+        catch (Exception exception) { cleanupExceptions = InquiryCleanup.Add(cleanupExceptions, exception); }
+
+        ThrowCleanupIfNeeded(primaryException, cleanupExceptions);
+    }
+
+    private static async ValueTask DisposeExecutionAfterConnectionAsync(
+        ValueTask connectionDispose,
+        Exception? primaryException,
+        List<Exception>? cleanupExceptions)
+    {
+        try
+        { await connectionDispose.ConfigureAwait(false); }
+        catch (Exception exception) { cleanupExceptions = InquiryCleanup.Add(cleanupExceptions, exception); }
+
+        ThrowCleanupIfNeeded(primaryException, cleanupExceptions);
+    }
+
+    private static void ThrowCleanupIfNeeded(Exception? primaryException, List<Exception>? cleanupExceptions)
+    {
+        if (cleanupExceptions is null)
+        {
+            return;
+        }
 
         if (primaryException is not null)
         {
@@ -168,6 +282,7 @@ public static class InquiryCommandResources
         {
             _signalIndex = GetSignalIndex(command);
             _signal = new WeakReference<DbCommand>(command);
+            Interlocked.Increment(ref _activeResourceCount);
             AddResourceSignal(_signalIndex, _signal);
         }
 
@@ -232,6 +347,7 @@ public static class InquiryCommandResources
             if (Interlocked.Exchange(ref _signalReleased, 1) == 0)
             {
                 RemoveResourceSignal(_signalIndex, _signal);
+                Interlocked.Decrement(ref _activeResourceCount);
             }
         }
 

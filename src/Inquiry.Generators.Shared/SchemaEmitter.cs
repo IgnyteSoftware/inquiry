@@ -52,13 +52,33 @@ internal static class SchemaEmitter
 
         ReportKeyDiagnostics(context, entities, builder, declaredLengths);
 
-        var normalizedIndexes = new Dictionary<string, IReadOnlyList<IndexData>>(System.StringComparer.Ordinal);
-        var normalizedChecks = new Dictionary<string, IReadOnlyList<CheckConstraintData>>(System.StringComparer.Ordinal);
+        var normalizedIndexes = new Dictionary<string, IReadOnlyList<IndexData>>(entities.Count, System.StringComparer.Ordinal);
+        var normalizedChecks = new Dictionary<string, IReadOnlyList<CheckConstraintData>>(entities.Count, System.StringComparer.Ordinal);
         foreach (var entity in entities)
         {
             normalizedIndexes[entity.FullyQualifiedName] = NormalizeIndexes(context, entity, builder, declaredLengths);
-            normalizedChecks[entity.FullyQualifiedName] = NormalizeChecks(context, entity, builder)
-                .Select(check => check with { Expression = builder.RenderCheckExpression(check.Expression) }).ToArray();
+            if (entity.Checks.Count == 0)
+            {
+                normalizedChecks[entity.FullyQualifiedName] = Array.Empty<CheckConstraintData>();
+            }
+            else
+            {
+                var checks = NormalizeChecks(context, entity, builder);
+                if (checks.Count == 0)
+                {
+                    normalizedChecks[entity.FullyQualifiedName] = Array.Empty<CheckConstraintData>();
+                }
+                else
+                {
+                    var rendered = new CheckConstraintData[checks.Count];
+                    for (var i = 0; i < checks.Count; i++)
+                    {
+                        rendered[i] = checks[i] with { Expression = builder.RenderCheckExpression(checks[i].Expression) };
+                    }
+
+                    normalizedChecks[entity.FullyQualifiedName] = rendered;
+                }
+            }
         }
         var graph = AnalyzeForeignKeys(context, entities, builder);
         ValidateCrossEntityObjectNames(context, entities, builder, normalizedIndexes, normalizedChecks);
@@ -114,14 +134,36 @@ internal static class SchemaEmitter
             }
         }
 
-        var finalTables = new List<(EntityData Entity, List<IColumn> Columns, SqlBuildContext Context)>();
+        Dictionary<string, List<ForeignKeyConstraintData>>? foreignKeysByTable = null;
+        if (graph.ForeignKeys.Count > 0)
+        {
+            foreignKeysByTable = new Dictionary<string, List<ForeignKeyConstraintData>>(System.StringComparer.Ordinal);
+            foreach (var fk in graph.ForeignKeys)
+            {
+                var fkKey = TableKey(fk.LocalSchema, fk.LocalTable);
+                if (!foreignKeysByTable.TryGetValue(fkKey, out var list))
+                {
+                    list = new List<ForeignKeyConstraintData>();
+                    foreignKeysByTable.Add(fkKey, list);
+                }
+
+                list.Add(fk);
+            }
+        }
+
+        var finalTables = new List<(EntityData Entity, List<IColumn> Columns, SqlBuildContext Context)>(ordered.Count);
         foreach (var entity in ordered)
         {
             var columns = ResolveColumns(entity, declaredLengths, builder);
+            var tableKey = TableKey(entity.Schema, entity.TableName);
+            IReadOnlyList<ForeignKeyConstraintData> tableForeignKeys = foreignKeysByTable is not null
+                && foreignKeysByTable.TryGetValue(tableKey, out var fkList)
+                    ? fkList
+                    : Array.Empty<ForeignKeyConstraintData>();
             var ctx = new SqlBuildContext(builder, entity.Schema, entity.TableName, columns, suppressSoftDelete: false, generateForeignKeys: entity.GenerateForeignKeys)
             {
-                SuppressedForeignKeyColumns = suppressedByTable.TryGetValue(TableKey(entity.Schema, entity.TableName), out var suppressed) ? suppressed : null,
-                NormalizedForeignKeys = graph.ForeignKeys.Where(fk => TableKey(fk.LocalSchema, fk.LocalTable) == TableKey(entity.Schema, entity.TableName)).ToArray(),
+                SuppressedForeignKeyColumns = suppressedByTable.TryGetValue(tableKey, out var suppressed) ? suppressed : null,
+                NormalizedForeignKeys = tableForeignKeys,
                 NormalizedIndexes = normalizedIndexes[entity.FullyQualifiedName],
                 NormalizedChecks = normalizedChecks[entity.FullyQualifiedName],
             };
@@ -137,7 +179,7 @@ internal static class SchemaEmitter
             return;
         }
 
-        var ddl = new StringBuilder();
+        var ddl = new StringBuilder(finalTables.Count * 256);
         // Index statements are collected and appended after every CREATE TABLE so a referenced table
         // always exists before its index is created.
         var indexStatements = new List<string>();
@@ -164,30 +206,36 @@ internal static class SchemaEmitter
             ddl.Append("\n\n").Append(indexStatement).Append(';');
         }
 
-        var source = new StringBuilder();
+        var ddlText = ddl.ToString();
+        var estimatedSourceLength = (manifestJson.Length * 2) + ddlText.Length + 2048 + (manifestChunks.Count * 128);
+        var source = new StringBuilder(estimatedSourceLength);
         source.AppendLine("// <auto-generated />");
         source.AppendLine("#nullable enable");
         if (emitManifestMetadata)
         {
-            source.AppendLine($"[assembly: global::System.Reflection.AssemblyMetadataAttribute(\"Inquiry.SchemaManifest.FormatVersion\", \"1\")] ");
-            source.AppendLine($"[assembly: global::System.Reflection.AssemblyMetadataAttribute(\"Inquiry.SchemaManifest.Sha256\", \"{manifestSha256}\")] ");
-            source.AppendLine($"[assembly: global::System.Reflection.AssemblyMetadataAttribute(\"Inquiry.SchemaManifest.ChunkCount\", \"{manifestChunks.Count}\")] ");
+            source.AppendLine("[assembly: global::System.Reflection.AssemblyMetadataAttribute(\"Inquiry.SchemaManifest.FormatVersion\", \"1\")] ");
+            source.Append("[assembly: global::System.Reflection.AssemblyMetadataAttribute(\"Inquiry.SchemaManifest.Sha256\", \"").Append(manifestSha256).AppendLine("\")] ");
+            source.Append("[assembly: global::System.Reflection.AssemblyMetadataAttribute(\"Inquiry.SchemaManifest.ChunkCount\", \"").Append(manifestChunks.Count).AppendLine("\")] ");
             for (var i = 0; i < manifestChunks.Count; i++)
             {
-                source.AppendLine($"[assembly: global::System.Reflection.AssemblyMetadataAttribute(\"Inquiry.SchemaManifest.Chunk.{i:D4}\", \"{GeneratorHelpers.Escape(manifestChunks[i])}\")] ");
+                source.Append("[assembly: global::System.Reflection.AssemblyMetadataAttribute(\"Inquiry.SchemaManifest.Chunk.").Append(i.ToString("D4", System.Globalization.CultureInfo.InvariantCulture)).Append("\", \"");
+                AppendEscapedStringLiteral(source, manifestChunks[i]);
+                source.AppendLine("\")] ");
             }
         }
-        source.AppendLine($"namespace {GeneratedNamespace};");
+        source.Append("namespace ").Append(GeneratedNamespace).AppendLine(";");
         source.AppendLine();
         source.AppendLine("/// <summary>Generated CREATE TABLE DDL for every Inquiry entity in this assembly.</summary>");
         // internal (not public): each assembly emits its own copy, so a referencing assembly that also
         // uses Inquiry does not collide on a single public Inquiry.Generated.InquiryGeneratedSchema type.
-        source.AppendLine($"internal static class {GeneratedClassName}");
+        source.Append("internal static class ").AppendLine(GeneratedClassName);
         source.AppendLine("{");
         source.AppendLine("    public const int SchemaManifestFormatVersion = 1;");
-        source.AppendLine($"    public const string SchemaManifestJson = @\"{manifestJson.Replace("\"", "\"\"")}\";");
-        source.AppendLine($"    public const string SchemaManifestSha256 = \"{manifestSha256}\";");
-        source.AppendLine($"    public const int SchemaManifestChunkCount = {manifestChunks.Count};");
+        source.Append("    public const string SchemaManifestJson = @\"");
+        AppendVerbatimStringBody(source, manifestJson);
+        source.AppendLine("\";");
+        source.Append("    public const string SchemaManifestSha256 = \"").Append(manifestSha256).AppendLine("\";");
+        source.Append("    public const int SchemaManifestChunkCount = ").Append(manifestChunks.Count).AppendLine(";");
         if (providerArtifacts.Count > 0)
         {
             var schemaDdl = providerArtifacts
@@ -197,27 +245,93 @@ internal static class SchemaEmitter
                 .Select(static group => group.First().SchemaDdl);
             var artifactDdl = string.Join("", schemaDdl)
                 + string.Join("\n\n", providerArtifacts.Select(static artifact => artifact.CreateDdl));
-            if (ddl.Length > 0)
+            if (ddlText.Length > 0)
             {
                 artifactDdl += "\n\n";
             }
 
             var validationSql = string.Join("\nUNION ALL\n", providerArtifacts.Select(static artifact => artifact.ValidationSql));
             source.AppendLine("    /// <summary>Additive setup DDL for provider-owned schema artifacts.</summary>");
-            source.AppendLine($"    public const string ProviderArtifactsDdl = @\"{artifactDdl.Replace("\"", "\"\"")}\";");
+            source.Append("    public const string ProviderArtifactsDdl = @\"");
+            AppendVerbatimStringBody(source, artifactDdl);
+            source.AppendLine("\";");
             source.AppendLine("    /// <summary>Read-only validation query returning one row per missing provider artifact.</summary>");
-            source.AppendLine($"    public const string ProviderArtifactsValidationSql = @\"{validationSql.Replace("\"", "\"\"")}\";");
+            source.Append("    public const string ProviderArtifactsValidationSql = @\"");
+            AppendVerbatimStringBody(source, validationSql);
+            source.AppendLine("\";");
             source.AppendLine("    /// <summary>The full provider-artifact and table/index schema DDL.</summary>");
-            source.AppendLine($"    public const string Ddl = ProviderArtifactsDdl + @\"{ddl.ToString().Replace("\"", "\"\"")}\";");
+            source.Append("    public const string Ddl = ProviderArtifactsDdl + @\"");
+            AppendVerbatimStringBody(source, ddlText);
+            source.AppendLine("\";");
         }
         else
         {
             source.AppendLine("    /// <summary>The full schema DDL, tables ordered so referenced tables precede their dependents.</summary>");
-            source.AppendLine($"    public const string Ddl = @\"{ddl.ToString().Replace("\"", "\"\"")}\";");
+            source.Append("    public const string Ddl = @\"");
+            AppendVerbatimStringBody(source, ddlText);
+            source.AppendLine("\";");
         }
         source.AppendLine("}");
 
         context.AddSource($"{GeneratedClassName}.g.cs", SourceText.From(source.ToString(), Encoding.UTF8));
+    }
+
+    private static void AppendVerbatimStringBody(StringBuilder sb, string value)
+    {
+        var start = 0;
+        while (start < value.Length)
+        {
+            var quote = value.IndexOf('"', start);
+            if (quote < 0)
+            {
+                sb.Append(value, start, value.Length - start);
+                return;
+            }
+
+            if (quote > start)
+            {
+                sb.Append(value, start, quote - start);
+            }
+
+            sb.Append("\"\"");
+            start = quote + 1;
+        }
+    }
+
+    private static void AppendEscapedStringLiteral(StringBuilder sb, string value)
+    {
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            if (c < ' ' || c > '~')
+            {
+                sb.Append(GeneratorHelpers.Escape(value));
+                return;
+            }
+        }
+
+        var runStart = 0;
+        for (var i = 0; i < value.Length; i++)
+        {
+            var c = value[i];
+            if (c != '"' && c != '\\')
+            {
+                continue;
+            }
+
+            if (i > runStart)
+            {
+                sb.Append(value, runStart, i - runStart);
+            }
+
+            sb.Append(c == '"' ? "\\\"" : "\\\\");
+            runStart = i + 1;
+        }
+
+        if (runStart < value.Length)
+        {
+            sb.Append(value, runStart, value.Length - runStart);
+        }
     }
 
     private static List<EntityData> SuppressInvalidGeneratedKeySchemas(SourceProductionContext context, IReadOnlyList<EntityData> entities)
@@ -1102,9 +1216,9 @@ internal static class SchemaEmitter
             ? TableKey(schema, table) + "\0" + name
             : (schema ?? string.Empty) + "\0" + name;
 
-    private static List<IndexData> NormalizeIndexes(SourceProductionContext context, EntityData entity, SqlBuilder builder, Dictionary<string, int> declaredLengths)
+    private static IReadOnlyList<IndexData> NormalizeIndexes(SourceProductionContext context, EntityData entity, SqlBuilder builder, Dictionary<string, int> declaredLengths)
     {
-        var result = new List<IndexData>();
+        List<IndexData>? result = null;
         var legacyOrdinal = 0;
         foreach (var column in entity.Columns.AsImmutableArray())
         {
@@ -1122,6 +1236,7 @@ internal static class SchemaEmitter
             var legacyName = string.IsNullOrEmpty(column.IndexName)
                 ? legacyPrefix + entity.TableName + "_" + column.ColumnName
                 : column.IndexName!;
+            result ??= new List<IndexData>();
             result.Add(new IndexData(entity.Schema, entity.TableName,
                 new EquatableArray<string>(ImmutableArray.Create(column.ColumnName)), default,
                 column.IsUnique, column.IndexName, column.Location)
@@ -1151,7 +1266,13 @@ internal static class SchemaEmitter
             var name = string.IsNullOrEmpty(declared.RequestedName)
                 ? namePrefix + BuildForeignKeyName(entity.TableName, keys[0], canonical, 8).Substring(2)
                 : declared.RequestedName!;
+            result ??= new List<IndexData>();
             result.Add(declared with { Schema = entity.Schema, Table = entity.TableName, EmittedName = name, CanonicalIdentity = canonical });
+        }
+
+        if (result is null)
+        {
+            return Array.Empty<IndexData>();
         }
         var valid = new List<IndexData>();
         var identities = new HashSet<string>(System.StringComparer.Ordinal);

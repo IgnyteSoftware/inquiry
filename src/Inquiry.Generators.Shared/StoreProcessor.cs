@@ -82,24 +82,38 @@ internal static class StoreProcessor
 
         // Overloads share a Name. Generated member names and the per-method lookup maps key off
         // MemberName so a key lookup can never pick up a sibling overload's SELECT-all const (#287).
-        var overloadedNames = new HashSet<string>(
-            methods.GroupBy(static m => m.Name, StringComparer.Ordinal).Where(static g => g.Count() > 1).Select(static g => g.Key),
-            StringComparer.Ordinal);
-        var takenNames = new HashSet<string>(methods.Select(static m => m.Name), StringComparer.Ordinal);
-        for (var i = 0; i < methods.Count; i++)
+        if (methods.Count > 1)
         {
-            if (overloadedNames.Contains(methods[i].Name))
+            HashSet<string>? overloadedNames = null;
+            var takenNames = new HashSet<string>(StringComparer.Ordinal);
+            for (var i = 0; i < methods.Count; i++)
             {
-                var memberNameBuilder = new StringBuilder(methods[i].Name).Append('_').Append(StoreOperationEmitter.SignatureHash(methods[i]));
-                var memberName = memberNameBuilder.ToString();
-                // A declared method may literally carry the hashed form of a sibling's name; probe
-                // until the member name is free of every declared name and every name assigned so far.
-                while (!takenNames.Add(memberName))
+                var name = methods[i].Name;
+                if (!takenNames.Add(name))
                 {
-                    memberName = memberNameBuilder.Append('_').ToString();
+                    overloadedNames ??= new HashSet<string>(StringComparer.Ordinal);
+                    overloadedNames.Add(name);
                 }
+            }
 
-                methods[i] = methods[i] with { MemberName = memberName };
+            if (overloadedNames is not null)
+            {
+                for (var i = 0; i < methods.Count; i++)
+                {
+                    if (overloadedNames.Contains(methods[i].Name))
+                    {
+                        var memberNameBuilder = new StringBuilder(methods[i].Name).Append('_').Append(StoreOperationEmitter.SignatureHash(methods[i]));
+                        var memberName = memberNameBuilder.ToString();
+                        // A declared method may literally carry the hashed form of a sibling's name; probe
+                        // until the member name is free of every declared name and every name assigned so far.
+                        while (!takenNames.Add(memberName))
+                        {
+                            memberName = memberNameBuilder.Append('_').ToString();
+                        }
+
+                        methods[i] = methods[i] with { MemberName = memberName };
+                    }
+                }
             }
         }
 

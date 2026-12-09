@@ -33,36 +33,151 @@ internal sealed record StoreSlice(
         }
 
         var methods = store.Methods.AsImmutableArray();
-        var relations = index.Mapped.TryGetValue(store.EntityFullyQualifiedName, out var root)
+        var hasRoot = index.Mapped.TryGetValue(store.EntityFullyQualifiedName, out var root);
+        var relations = hasRoot
             ? root.Relations.AsImmutableArray()
             : ImmutableArray<RelationData>.Empty;
-        var relationNames = relations.SelectMany(static relation => new[] { relation.ChildEntityFullyQualifiedName, relation.JunctionEntityFullyQualifiedName });
-        var resultSetNames = methods.SelectMany(static method => method.ProcedureResultSetTypeFqns.AsImmutableArray());
-        var resultNames = methods.Select(static method => method.ResultElementTypeFqn);
 
-        var entities = index.Lookup(new[] { store.EntityFullyQualifiedName }.Concat(relationNames).Concat(resultSetNames));
-        var invalid = relationNames.Concat(resultNames).Concat(resultSetNames)
-            .Where(name => name is not null && index.ComputedInvalid.Contains(name))
-            .Select(static name => name!)
-            .Distinct(StringComparer.Ordinal)
-            .ToImmutableArray();
-
-        var seen = new HashSet<string>(StringComparer.Ordinal);
-        var mappedProjections = ImmutableArray.CreateBuilder<ProjectionData>();
-        foreach (var name in resultNames)
+        var hasProcResultSets = false;
+        var hasExcludedColumns = false;
+        foreach (var method in methods)
         {
-            if (name is not null && seen.Add(name) && projections.Mapped.TryGetValue(name, out var projection))
+            if (method.ProcedureResultSetTypeFqns.Count > 0)
             {
-                mappedProjections.Add(projection);
+                hasProcResultSets = true;
+            }
+
+            if (method.ExcludedColumnNames.Count > 0)
+            {
+                hasExcludedColumns = true;
             }
         }
 
-        return new StoreSlice(store, entities, mappedProjections.ToImmutable(), invalid, options.EmitUnsupportedOperationStubs, true, options.DefaultInListBinding)
+        EquatableArray<EntityData> entities;
+        if (relations.IsEmpty && !hasProcResultSets)
         {
-            IncomingRelationKeys = methods.Any(static method => method.ExcludedColumnNames.Count > 0)
+            entities = hasRoot
+                ? new EquatableArray<EntityData>(ImmutableArray.Create(root))
+                : EquatableArray<EntityData>.Empty;
+        }
+        else
+        {
+            var seenEntities = new HashSet<string>(StringComparer.Ordinal);
+            var entityBuilder = ImmutableArray.CreateBuilder<EntityData>(1 + relations.Length);
+            if (seenEntities.Add(store.EntityFullyQualifiedName) && hasRoot)
+            {
+                entityBuilder.Add(root);
+            }
+
+            foreach (var relation in relations)
+            {
+                var childName = relation.ChildEntityFullyQualifiedName;
+                if (childName is not null && seenEntities.Add(childName) && index.Mapped.TryGetValue(childName, out var child))
+                {
+                    entityBuilder.Add(child);
+                }
+
+                var junctionName = relation.JunctionEntityFullyQualifiedName;
+                if (junctionName is not null && seenEntities.Add(junctionName) && index.Mapped.TryGetValue(junctionName, out var junction))
+                {
+                    entityBuilder.Add(junction);
+                }
+            }
+
+            if (hasProcResultSets)
+            {
+                foreach (var method in methods)
+                {
+                    foreach (var resultSetName in method.ProcedureResultSetTypeFqns)
+                    {
+                        if (resultSetName is not null && seenEntities.Add(resultSetName) && index.Mapped.TryGetValue(resultSetName, out var resultEntity))
+                        {
+                            entityBuilder.Add(resultEntity);
+                        }
+                    }
+                }
+            }
+
+            entities = new EquatableArray<EntityData>(entityBuilder.ToImmutable());
+        }
+
+        var invalid = EquatableArray<string>.Empty;
+        if (index.ComputedInvalid.Count > 0)
+        {
+            HashSet<string>? seenInvalid = null;
+            ImmutableArray<string>.Builder? invalidBuilder = null;
+            foreach (var relation in relations)
+            {
+                AddIfInvalid(relation.ChildEntityFullyQualifiedName, index.ComputedInvalid, ref seenInvalid, ref invalidBuilder);
+                AddIfInvalid(relation.JunctionEntityFullyQualifiedName, index.ComputedInvalid, ref seenInvalid, ref invalidBuilder);
+            }
+
+            foreach (var method in methods)
+            {
+                AddIfInvalid(method.ResultElementTypeFqn, index.ComputedInvalid, ref seenInvalid, ref invalidBuilder);
+                if (hasProcResultSets)
+                {
+                    foreach (var resultSetName in method.ProcedureResultSetTypeFqns)
+                    {
+                        AddIfInvalid(resultSetName, index.ComputedInvalid, ref seenInvalid, ref invalidBuilder);
+                    }
+                }
+            }
+
+            if (invalidBuilder is not null)
+            {
+                invalid = new EquatableArray<string>(invalidBuilder.ToImmutable());
+            }
+        }
+
+        var mappedProjections = EquatableArray<ProjectionData>.Empty;
+        if (projections.Mapped.Count > 0 && methods.Length > 0)
+        {
+            HashSet<string>? seenProj = null;
+            ImmutableArray<ProjectionData>.Builder? projBuilder = null;
+            for (var i = 0; i < methods.Length; i++)
+            {
+                var name = methods[i].ResultElementTypeFqn;
+                if (name is not null && projections.Mapped.TryGetValue(name, out var projection))
+                {
+                    seenProj ??= new HashSet<string>(StringComparer.Ordinal);
+                    if (seenProj.Add(name))
+                    {
+                        projBuilder ??= ImmutableArray.CreateBuilder<ProjectionData>();
+                        projBuilder.Add(projection);
+                    }
+                }
+            }
+
+            if (projBuilder is not null)
+            {
+                mappedProjections = new EquatableArray<ProjectionData>(projBuilder.ToImmutable());
+            }
+        }
+
+        return new StoreSlice(store, entities, mappedProjections, invalid, options.EmitUnsupportedOperationStubs, true, options.DefaultInListBinding)
+        {
+            IncomingRelationKeys = hasExcludedColumns
                 ? IncomingRelationKeysOf(store.EntityFullyQualifiedName, index)
                 : EquatableArray<string>.Empty,
         };
+    }
+
+    private static void AddIfInvalid(
+        string? name,
+        HashSet<string> computedInvalid,
+        ref HashSet<string>? seen,
+        ref ImmutableArray<string>.Builder? builder)
+    {
+        if (name is not null && computedInvalid.Contains(name))
+        {
+            seen ??= new HashSet<string>(StringComparer.Ordinal);
+            if (seen.Add(name))
+            {
+                builder ??= ImmutableArray.CreateBuilder<string>();
+                builder.Add(name);
+            }
+        }
     }
 
     private static EquatableArray<string> IncomingRelationKeysOf(string entityName, EntityIndex index)

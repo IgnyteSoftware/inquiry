@@ -53,18 +53,38 @@ internal sealed class SqliteInquiryConnectionFactory : IInquiryConnectionFactory
     }
 
     /// <inheritdoc />
-    public async ValueTask<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken = default)
+    public ValueTask<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken = default)
     {
         if (_dataSource is not null)
         {
-            return await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            return _dataSource.OpenConnectionAsync(cancellationToken);
         }
 
         var connection = new SqliteConnection(_connectionString);
-
+        Task openTask;
         try
         {
-            await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+            openTask = connection.OpenAsync(cancellationToken);
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+
+        if (openTask.IsCompletedSuccessfully)
+        {
+            return new ValueTask<DbConnection>(connection);
+        }
+
+        return AwaitOpenAsync(connection, openTask);
+    }
+
+    private static async ValueTask<DbConnection> AwaitOpenAsync(SqliteConnection connection, Task openTask)
+    {
+        try
+        {
+            await openTask.ConfigureAwait(false);
             return connection;
         }
         catch

@@ -24,8 +24,8 @@ internal static class MaterializerEmitter
 
     /// <summary>
     /// Emits the class materializer that DI registers for handwritten SQL. The pipeline binds it to each
-    /// result set, which returns the name-mapped struct. The boxed struct is cached with its column map,
-    /// so a result shape that repeats allocates nothing per read.
+    /// result set, returning a dedicated sealed class so per-row interface dispatch avoids struct unboxing
+    /// stubs and skips the in-order check on every row.
     /// </summary>
     public static void EmitClassMaterializer(StringBuilder source, string className, string nameMappedName, string targetType)
     {
@@ -43,7 +43,8 @@ internal static class MaterializerEmitter
         source.AppendLine("        var bound = s_bound;");
         source.AppendLine("        if (bound is null || !ReferenceEquals(bound.Item1, map))");
         source.AppendLine("        {");
-        source.AppendLine($"            bound = new {boundType}(map, new {nameMappedName}(map));");
+        source.AppendLine($"            {materializer} inner = map.IsInOrder ? new InOrder(map) : new Reordered(map);");
+        source.AppendLine($"            bound = new {boundType}(map, inner);");
         source.AppendLine("            s_bound = bound;");
         source.AppendLine("        }");
         source.AppendLine();
@@ -52,6 +53,22 @@ internal static class MaterializerEmitter
         source.AppendLine();
         source.AppendLine($"    public {targetType} Materialize(global::System.Data.Common.DbDataReader reader)");
         source.AppendLine($"        => default({nameMappedName}).Materialize(reader);");
+        source.AppendLine();
+        source.AppendLine($"    private sealed class InOrder : {materializer}");
+        source.AppendLine("    {");
+        source.AppendLine("        private readonly global::Inquiry.Materialization.InquiryColumnMap _map;");
+        source.AppendLine("        public InOrder(global::Inquiry.Materialization.InquiryColumnMap map) => _map = map;");
+        source.AppendLine("        public bool IsInquirySequentialAccessSafe => true;");
+        source.AppendLine($"        public {targetType} Materialize(global::System.Data.Common.DbDataReader reader) => {nameMappedName}.MaterializeInOrder(reader, _map);");
+        source.AppendLine("    }");
+        source.AppendLine();
+        source.AppendLine($"    private sealed class Reordered : {materializer}");
+        source.AppendLine("    {");
+        source.AppendLine("        private readonly global::Inquiry.Materialization.InquiryColumnMap _map;");
+        source.AppendLine("        public Reordered(global::Inquiry.Materialization.InquiryColumnMap map) => _map = map;");
+        source.AppendLine("        public bool IsInquirySequentialAccessSafe => true;");
+        source.AppendLine($"        public {targetType} Materialize(global::System.Data.Common.DbDataReader reader) => {nameMappedName}.MaterializeReordered(reader, _map);");
+        source.AppendLine("    }");
         source.AppendLine("}");
     }
 
@@ -84,6 +101,11 @@ internal static class MaterializerEmitter
         source.AppendLine($"    public {targetType} Materialize(global::System.Data.Common.DbDataReader reader)");
         source.AppendLine("    {");
         source.AppendLine("        var map = _map ?? Shape.Map(reader);");
+        source.AppendLine("        return map.IsInOrder ? MaterializeInOrder(reader, map) : MaterializeReordered(reader, map);");
+        source.AppendLine("    }");
+        source.AppendLine();
+        source.AppendLine($"    internal static {targetType} MaterializeInOrder(global::System.Data.Common.DbDataReader reader, global::Inquiry.Materialization.InquiryColumnMap map)");
+        source.AppendLine("    {");
         for (var i = 0; i < columns.Count; i++)
         {
             var type = columns[i].Type;
@@ -94,38 +116,60 @@ internal static class MaterializerEmitter
         source.AppendLine("        var property = 0;");
         source.AppendLine("        try");
         source.AppendLine("        {");
-        source.AppendLine("            if (map.IsInOrder)");
-        source.AppendLine("            {");
         for (var i = 0; i < columns.Count; i++)
         {
             var column = columns[i];
             if (i > 0)
             {
-                source.AppendLine($"                property = {i};");
+                source.AppendLine($"            property = {i};");
             }
 
-            source.AppendLine($"                value{i} = {ReadExpression(column.Type, i, sqlBuilder, column.EnumAsString, column.Converter, dateTimeKind: column.DateTimeKind)};");
+            source.AppendLine($"            value{i} = {ReadExpression(column.Type, i, sqlBuilder, column.EnumAsString, column.Converter, dateTimeKind: column.DateTimeKind)};");
         }
 
-        source.AppendLine("            }");
-        source.AppendLine("            else");
+        source.AppendLine("        }");
+        source.AppendLine("        catch (global::System.Exception exception) when (global::Inquiry.Materialization.InquiryColumnMap.IsReadFailure(exception))");
+        source.AppendLine("        {");
+        source.AppendLine("            throw map.ReadFailed(reader, property, exception);");
+        source.AppendLine("        }");
+        source.AppendLine();
+        source.AppendLine($"        return new {targetType}");
+        source.AppendLine("        {");
+        for (var i = 0; i < columns.Count; i++)
+        {
+            source.AppendLine($"            {columns[i].PropertyName} = value{i},");
+        }
+
+        source.AppendLine("        };");
+        source.AppendLine("    }");
+        source.AppendLine();
+        source.AppendLine($"    internal static {targetType} MaterializeReordered(global::System.Data.Common.DbDataReader reader, global::Inquiry.Materialization.InquiryColumnMap map)");
+        source.AppendLine("    {");
+        for (var i = 0; i < columns.Count; i++)
+        {
+            var type = columns[i].Type;
+            var localType = type.IsNullable ? type.NonNullableDisplayName + "?" : type.DisplayName;
+            source.AppendLine($"        {localType} value{i} = default!;");
+        }
+
+        source.AppendLine("        var property = 0;");
+        source.AppendLine("        try");
+        source.AppendLine("        {");
+        source.AppendLine("            var ordinals = map.Ordinals;");
+        source.AppendLine("            foreach (var next in map.ReadOrder)");
         source.AppendLine("            {");
-        source.AppendLine("                var ordinals = map.Ordinals;");
-        source.AppendLine("                foreach (var next in map.ReadOrder)");
+        source.AppendLine("                property = next;");
+        source.AppendLine("                switch (next)");
         source.AppendLine("                {");
-        source.AppendLine("                    property = next;");
-        source.AppendLine("                    switch (next)");
-        source.AppendLine("                    {");
         for (var i = 0; i < columns.Count; i++)
         {
             var column = columns[i];
             var ordinal = $"ordinals[{i.ToString(CultureInfo.InvariantCulture)}]";
-            source.AppendLine($"                        case {i}:");
-            source.AppendLine($"                            value{i} = {ReadExpression(column.Type, ordinal, sqlBuilder, column.EnumAsString, column.Converter, ReaderResultRole.Column, column.DateTimeKind)};");
-            source.AppendLine("                            break;");
+            source.AppendLine($"                    case {i}:");
+            source.AppendLine($"                        value{i} = {ReadExpression(column.Type, ordinal, sqlBuilder, column.EnumAsString, column.Converter, ReaderResultRole.Column, column.DateTimeKind)};");
+            source.AppendLine("                        break;");
         }
 
-        source.AppendLine("                    }");
         source.AppendLine("                }");
         source.AppendLine("            }");
         source.AppendLine("        }");

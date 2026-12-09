@@ -150,14 +150,14 @@ internal sealed class MariaDbInquiryConnectionFactory : IInquiryConnectionFactor
             : _retryingOpener.OpenAsync(token => OpenBulkCoreAsync(bulkConnectionString, token), cancellationToken);
     }
 
-    private async ValueTask<DbConnection> OpenCoreAsync(string connectionString, CancellationToken cancellationToken)
+    private ValueTask<DbConnection> OpenCoreAsync(string connectionString, CancellationToken cancellationToken)
     {
-        var dataSource = _failoverDataSource is not null
+        DbDataSource dataSource = _failoverDataSource is not null
             && !string.Equals(connectionString, _connectionString, StringComparison.Ordinal)
                 ? _failoverDataSource
                 : _primaryDataSource;
 
-        return await dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        return dataSource.OpenConnectionAsync(cancellationToken);
     }
 
     private static async ValueTask<DbConnection> OpenBulkCoreAsync(string connectionString, CancellationToken cancellationToken)

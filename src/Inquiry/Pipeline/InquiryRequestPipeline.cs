@@ -1,7 +1,6 @@
 using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
-using System.Runtime.CompilerServices;
 using Inquiry.Commands;
 using Inquiry.Connections;
 using Inquiry.Diagnostics;
@@ -42,11 +41,12 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
     // Struct-materializer overloads always add SequentialAccess. Class-materializer overloads add it only
     // when the materializer declares forward-only ordinal safety; arbitrary custom materializers default to
     // buffered behavior because they may read columns out of order.
-    private const CommandBehavior SequentialReadBehavior = CommandBehavior.SingleResult | CommandBehavior.SequentialAccess;
+    internal const CommandBehavior SequentialReadBehavior = CommandBehavior.SingleResult | CommandBehavior.SequentialAccess;
     private const CommandBehavior SequentialSingleRowBehavior = CommandBehavior.SingleResult | CommandBehavior.SequentialAccess;
 
     private readonly IInquiryConnectionFactory _connectionFactory;
     private readonly IInquiryCommandInterceptor[] _interceptors;
+    private readonly InquiryTelemetryInterceptor? _telemetryOnly;
 
     // True when Auto preparation is configured AND the provider's prepared state survives the
     // connection lifecycle. The per-command StoredProcedure check is applied at the call site.
@@ -79,6 +79,7 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
     {
         _connectionFactory = connectionFactory ?? throw new ArgumentNullException(nameof(connectionFactory));
         _interceptors = interceptors?.ToArray() ?? throw new ArgumentNullException(nameof(interceptors));
+        _telemetryOnly = _interceptors.Length == 1 ? _interceptors[0] as InquiryTelemetryInterceptor : null;
         _autoPrepareConfigured = (options?.PrepareStatements ?? PreparedStatementMode.Auto) == PreparedStatementMode.Auto;
         _prepareEnabled = _autoPrepareConfigured
             && _connectionFactory.SupportsPersistentPreparedStatements;
@@ -90,15 +91,24 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         _recordTelemetryDetails = InquiryTelemetry.RecordsCommandDetails(_interceptors);
     }
 
-    private bool HasInterceptors => _interceptors.Length > 0;
+    internal bool HasInterceptors => _interceptors.Length > 0;
 
-    private bool HasActiveInterceptors
+    internal InquiryTelemetryInterceptor? ActiveTelemetryOnly
+        => _telemetryOnly is { IsActive: true } telemetry ? telemetry : null;
+
+    internal bool HasActiveInterceptors
     {
         get
         {
-            foreach (var interceptor in _interceptors)
+            if (_telemetryOnly is not null)
             {
-                if (interceptor is not IInquiryInterceptorActivation activation || activation.IsActive)
+                return _telemetryOnly.IsActive;
+            }
+
+            var interceptors = _interceptors;
+            for (var i = 0; i < interceptors.Length; i++)
+            {
+                if (interceptors[i] is not IInquiryInterceptorActivation activation || activation.IsActive)
                 {
                     return true;
                 }
@@ -107,6 +117,16 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
             return false;
         }
     }
+
+    internal static CommandBehavior GetClassReadBehavior<T>(IInquiryEntityMaterializer<T> materializer)
+        where T : class
+        => materializer.IsInquirySequentialAccessSafe ? SequentialReadBehavior : ReadBehavior;
+
+    internal ValueTask<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken)
+        => _connectionFactory.OpenConnectionAsync(cancellationToken);
+
+    internal void FinalizeCommand(DbCommand dbCommand)
+        => _connectionFactory.FinalizeCommand(dbCommand);
 
     /// <summary>
     /// Creates a command on <paramref name="connection"/> and runs the factory's
@@ -126,7 +146,7 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         return dbCommand;
     }
 
-    private DbCommand CreateCommandOrDisposeConnection(DbConnection connection)
+    internal DbCommand CreateCommandOrDisposeConnection(DbConnection connection)
     {
         try
         {
@@ -145,7 +165,7 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
 
     // Prepares the command when enabled and it is not a stored procedure. Kept as a single guarded
     // statement so unsupported providers and explicit opt-outs stay branch-cheap.
-    private ValueTask MaybePrepareAsync(DbCommand dbCommand, CancellationToken cancellationToken)
+    internal ValueTask MaybePrepareAsync(DbCommand dbCommand, CancellationToken cancellationToken)
     {
         if (_prepareEnabled && dbCommand.CommandType != CommandType.StoredProcedure)
         {
@@ -269,127 +289,12 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
     // ---- Class-materializer overloads (ad-hoc IInquiry path) -----------------------------
 
     /// <inheritdoc />
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Critical Code Smell", "S4456:Parameter validation in yielding methods should be wrapped", Justification = "Published behaviour: argument errors surface on first enumeration. Splitting the method would make them throw eagerly.")]
-    public async IAsyncEnumerable<T> QueryAsync<T>(
+    public IAsyncEnumerable<T> QueryAsync<T>(
         InquiryCommand command,
         IInquiryEntityMaterializer<T> materializer,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default)
         where T : class
-    {
-        ArgumentNullException.ThrowIfNull(command);
-
-        ArgumentNullException.ThrowIfNull(materializer);
-
-        var readBehavior = materializer.IsInquirySequentialAccessSafe ? SequentialReadBehavior : ReadBehavior;
-
-        var connection = await _connectionFactory.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        var dbCommand = CreateCommandOrDisposeConnection(connection);
-        var commandResources = InquiryCommandResources.CreateScope(dbCommand, connection);
-        DbDataReader? reader = null;
-        try
-        {
-            try
-            { InitializeCommandSync(dbCommand, command); }
-            catch (Exception exception) { commandResources.Capture(exception); throw; }
-            if (HasInterceptors)
-            {
-                try
-                {
-                    await InvokeInitializedAsync(dbCommand, command, cancellationToken).ConfigureAwait(false);
-                    await InvokeExecutingAsync(command, dbCommand, cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception exception)
-                {
-                    commandResources.Capture(exception);
-                    await InvokeFailedAsync(command, dbCommand, exception, cancellationToken).ConfigureAwait(false);
-                    InquiryCancellation.ThrowIfRequiresCallerToken(exception, cancellationToken);
-                    throw;
-                }
-            }
-
-            try
-            {
-                await MaybePrepareAsync(dbCommand, cancellationToken).ConfigureAwait(false);
-                reader = await dbCommand.ExecuteReaderAsync(readBehavior, cancellationToken).ConfigureAwait(false);
-                commandResources.OwnReader(reader);
-                materializer = InquiryMaterializerBinding.Bind(materializer, reader);
-            }
-            catch (Exception exception)
-            {
-                commandResources.Capture(exception);
-                if (HasInterceptors)
-                {
-                    await InvokeFailedAsync(command, dbCommand, exception, cancellationToken).ConfigureAwait(false);
-                }
-
-                InquiryCancellation.ThrowIfRequiresCallerToken(exception, cancellationToken);
-                throw;
-            }
-
-            while (true)
-            {
-                bool hasRow;
-                try
-                {
-                    hasRow = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception exception)
-                {
-                    commandResources.Capture(exception);
-                    if (HasInterceptors)
-                    {
-                        await InvokeFailedAsync(command, dbCommand, exception, cancellationToken).ConfigureAwait(false);
-                    }
-
-                    InquiryCancellation.ThrowIfRequiresCallerToken(exception, cancellationToken);
-                    throw;
-                }
-
-                if (!hasRow)
-                {
-                    break;
-                }
-
-                T item;
-                try
-                {
-                    item = materializer.Materialize(reader);
-                }
-                catch (Exception exception)
-                {
-                    commandResources.Capture(exception);
-                    if (HasInterceptors)
-                    {
-                        await InvokeFailedAsync(command, dbCommand, exception, cancellationToken).ConfigureAwait(false);
-                    }
-
-                    InquiryCancellation.ThrowIfRequiresCallerToken(exception, cancellationToken);
-                    throw;
-                }
-
-                yield return item;
-            }
-
-            if (HasInterceptors)
-            {
-                try
-                {
-                    await InvokeExecutedAsync(command, dbCommand, recordsAffected: null, cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception exception)
-                {
-                    commandResources.Capture(exception);
-                    await InvokeFailedAsync(command, dbCommand, exception, cancellationToken).ConfigureAwait(false);
-                    InquiryCancellation.ThrowIfRequiresCallerToken(exception, cancellationToken);
-                    throw;
-                }
-            }
-        }
-        finally
-        {
-            await commandResources.DisposeAsync().ConfigureAwait(false);
-        }
-    }
+        => new InquiryClassQueryStream<T>(this, command, materializer, cancellationToken);
 
     // ---- Struct-materializer overloads (generated-store path) -----------------------------
     //
@@ -398,122 +303,13 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
     // a shared inner method) preserves that inlining.
 
     /// <inheritdoc />
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Critical Code Smell", "S4456:Parameter validation in yielding methods should be wrapped", Justification = "Published behaviour: argument errors surface on first enumeration. Splitting the method would make them throw eagerly.")]
-    public async IAsyncEnumerable<T> QueryAsync<T, TMaterializer>(
+    public IAsyncEnumerable<T> QueryAsync<T, TMaterializer>(
         InquiryCommand command,
         TMaterializer materializer,
-        [EnumeratorCancellation] CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default)
         where T : class
         where TMaterializer : struct, IInquiryEntityMaterializer<T>
-    {
-        ArgumentNullException.ThrowIfNull(command);
-
-        var connection = await _connectionFactory.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        var dbCommand = CreateCommandOrDisposeConnection(connection);
-        var commandResources = InquiryCommandResources.CreateScope(dbCommand, connection);
-        DbDataReader? reader = null;
-        try
-        {
-            InitializeCommandSync(dbCommand, command);
-            if (HasInterceptors)
-            {
-                try
-                {
-                    await InvokeInitializedAsync(dbCommand, command, cancellationToken).ConfigureAwait(false);
-                    await InvokeExecutingAsync(command, dbCommand, cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception exception)
-                {
-                    commandResources.Capture(exception);
-                    await InvokeFailedAsync(command, dbCommand, exception, cancellationToken).ConfigureAwait(false);
-                    InquiryCancellation.ThrowIfRequiresCallerToken(exception, cancellationToken);
-                    throw;
-                }
-            }
-
-            try
-            {
-                await MaybePrepareAsync(dbCommand, cancellationToken).ConfigureAwait(false);
-                reader = await dbCommand.ExecuteReaderAsync(SequentialReadBehavior, cancellationToken).ConfigureAwait(false);
-                commandResources.OwnReader(reader);
-                materializer = InquiryMaterializerBinding.Bind<T, TMaterializer>(materializer, reader);
-            }
-            catch (Exception exception)
-            {
-                commandResources.Capture(exception);
-                if (HasInterceptors)
-                {
-                    await InvokeFailedAsync(command, dbCommand, exception, cancellationToken).ConfigureAwait(false);
-                }
-
-                InquiryCancellation.ThrowIfRequiresCallerToken(exception, cancellationToken);
-                throw;
-            }
-
-            while (true)
-            {
-                bool hasRow;
-                try
-                {
-                    hasRow = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception exception)
-                {
-                    commandResources.Capture(exception);
-                    if (HasInterceptors)
-                    {
-                        await InvokeFailedAsync(command, dbCommand, exception, cancellationToken).ConfigureAwait(false);
-                    }
-
-                    InquiryCancellation.ThrowIfRequiresCallerToken(exception, cancellationToken);
-                    throw;
-                }
-
-                if (!hasRow)
-                {
-                    break;
-                }
-
-                T item;
-                try
-                {
-                    item = materializer.Materialize(reader);
-                }
-                catch (Exception exception)
-                {
-                    commandResources.Capture(exception);
-                    if (HasInterceptors)
-                    {
-                        await InvokeFailedAsync(command, dbCommand, exception, cancellationToken).ConfigureAwait(false);
-                    }
-
-                    InquiryCancellation.ThrowIfRequiresCallerToken(exception, cancellationToken);
-                    throw;
-                }
-
-                yield return item;
-            }
-
-            if (HasInterceptors)
-            {
-                try
-                {
-                    await InvokeExecutedAsync(command, dbCommand, recordsAffected: null, cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception exception)
-                {
-                    commandResources.Capture(exception);
-                    await InvokeFailedAsync(command, dbCommand, exception, cancellationToken).ConfigureAwait(false);
-                    InquiryCancellation.ThrowIfRequiresCallerToken(exception, cancellationToken);
-                    throw;
-                }
-            }
-        }
-        finally
-        {
-            await commandResources.DisposeAsync().ConfigureAwait(false);
-        }
-    }
+        => new InquiryStructQueryStream<T, TMaterializer>(this, command, materializer, cancellationToken);
 
     /// <inheritdoc />
     public IAsyncEnumerable<T> QueryAsync<T, TArgs, TMaterializer>(
@@ -553,28 +349,61 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         var connection = await _connectionFactory.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         var dbCommand = CreateCommandOrDisposeConnection(connection);
         var commandResources = InquiryCommandResources.CreateScope(dbCommand, connection);
+        var telemetry = ActiveTelemetryOnly;
+        InquiryTelemetryInterceptor.TelemetryScope telemetryScope = default;
+        var hasCustomInterceptors = telemetry is null && HasActiveInterceptors;
 
         object? rows = null;
         try
         {
             InitializeCommandSync(dbCommand, command);
-            if (HasInterceptors)
+            if (telemetry is not null)
             {
-                await InvokeInitializedAsync(dbCommand, command, cancellationToken).ConfigureAwait(false);
-                await InvokeExecutingAsync(command, dbCommand, cancellationToken).ConfigureAwait(false);
+                telemetryScope = telemetry.Start(dbCommand);
+            }
+            else if (hasCustomInterceptors)
+            {
+                await InvokeInitializedAndExecutingAsync(command, dbCommand, cancellationToken).ConfigureAwait(false);
             }
 
             await MaybePrepareAsync(dbCommand, cancellationToken).ConfigureAwait(false);
             var reader = await dbCommand.ExecuteReaderAsync(readBehavior, cancellationToken).ConfigureAwait(false);
             commandResources.OwnReader(reader);
             materializer = InquiryMaterializerBinding.Bind(materializer, reader);
-            rows = InquiryBufferedList<T>.Start(-1);
+            var list = new List<T>();
+            rows = list;
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                InquiryBufferedList<T>.Add(ref rows, materializer.Materialize(reader));
+                var item = materializer.Materialize(reader);
+                if (list.Count == list.Capacity && list.Count >= InquiryBufferedList<T>.PoolThreshold)
+                {
+                    var pooled = InquiryBufferedList<T>.Promote(list, item);
+                    rows = pooled;
+                    var segment = pooled.CurrentSegment;
+                    var index = pooled.CurrentIndex;
+                    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        if ((uint)index >= (uint)segment.Length)
+                        {
+                            segment = pooled.AdvanceSegment(index);
+                            index = 0;
+                        }
+
+                        segment[index++] = materializer.Materialize(reader);
+                    }
+
+                    pooled.CommitIndex(index);
+                    break;
+                }
+
+                list.Add(item);
             }
 
-            if (HasInterceptors)
+            if (telemetry is not null)
+            {
+                telemetry.Complete(in telemetryScope, recordsAffected: null);
+            }
+            else if (hasCustomInterceptors)
             {
                 await InvokeExecutedAsync(command, dbCommand, recordsAffected: null, cancellationToken).ConfigureAwait(false);
             }
@@ -586,7 +415,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         {
             var normalized = InquiryCancellation.AssociateWithCallerToken(exception, cancellationToken);
             commandResources.Capture(normalized);
-            if (HasInterceptors)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, normalized);
+            }
+            else if (hasCustomInterceptors)
             {
                 await InvokeFailedAsync(command, dbCommand, normalized, cancellationToken).ConfigureAwait(false);
             }
@@ -596,7 +429,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         catch (Exception exception)
         {
             commandResources.Capture(exception);
-            if (HasInterceptors)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, exception);
+            }
+            else if (hasCustomInterceptors)
             {
                 await InvokeFailedAsync(command, dbCommand, exception, cancellationToken).ConfigureAwait(false);
             }
@@ -624,28 +461,61 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         var connection = await _connectionFactory.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         var dbCommand = CreateCommandOrDisposeConnection(connection);
         var commandResources = InquiryCommandResources.CreateScope(dbCommand, connection);
+        var telemetry = ActiveTelemetryOnly;
+        InquiryTelemetryInterceptor.TelemetryScope telemetryScope = default;
+        var hasCustomInterceptors = telemetry is null && HasActiveInterceptors;
 
         object? rows = null;
         try
         {
             InitializeCommandSync(dbCommand, command);
-            if (HasInterceptors)
+            if (telemetry is not null)
             {
-                await InvokeInitializedAsync(dbCommand, command, cancellationToken).ConfigureAwait(false);
-                await InvokeExecutingAsync(command, dbCommand, cancellationToken).ConfigureAwait(false);
+                telemetryScope = telemetry.Start(dbCommand);
+            }
+            else if (hasCustomInterceptors)
+            {
+                await InvokeInitializedAndExecutingAsync(command, dbCommand, cancellationToken).ConfigureAwait(false);
             }
 
             await MaybePrepareAsync(dbCommand, cancellationToken).ConfigureAwait(false);
             var reader = await dbCommand.ExecuteReaderAsync(SequentialReadBehavior, cancellationToken).ConfigureAwait(false);
             commandResources.OwnReader(reader);
             materializer = InquiryMaterializerBinding.Bind<T, TMaterializer>(materializer, reader);
-            rows = InquiryBufferedList<T>.Start(capacityHint);
+            var list = capacityHint > 0 ? new List<T>(capacityHint) : new List<T>();
+            rows = list;
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                InquiryBufferedList<T>.Add(ref rows, materializer.Materialize(reader));
+                var item = materializer.Materialize(reader);
+                if (list.Count == list.Capacity && list.Count >= InquiryBufferedList<T>.PoolThreshold)
+                {
+                    var pooled = InquiryBufferedList<T>.Promote(list, item);
+                    rows = pooled;
+                    var segment = pooled.CurrentSegment;
+                    var index = pooled.CurrentIndex;
+                    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        if ((uint)index >= (uint)segment.Length)
+                        {
+                            segment = pooled.AdvanceSegment(index);
+                            index = 0;
+                        }
+
+                        segment[index++] = materializer.Materialize(reader);
+                    }
+
+                    pooled.CommitIndex(index);
+                    break;
+                }
+
+                list.Add(item);
             }
 
-            if (HasInterceptors)
+            if (telemetry is not null)
+            {
+                telemetry.Complete(in telemetryScope, recordsAffected: null);
+            }
+            else if (hasCustomInterceptors)
             {
                 await InvokeExecutedAsync(command, dbCommand, recordsAffected: null, cancellationToken).ConfigureAwait(false);
             }
@@ -657,7 +527,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         {
             var normalized = InquiryCancellation.AssociateWithCallerToken(exception, cancellationToken);
             commandResources.Capture(normalized);
-            if (HasInterceptors)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, normalized);
+            }
+            else if (hasCustomInterceptors)
             {
                 await InvokeFailedAsync(command, dbCommand, normalized, cancellationToken).ConfigureAwait(false);
             }
@@ -667,7 +541,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         catch (Exception exception)
         {
             commandResources.Capture(exception);
-            if (HasInterceptors)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, exception);
+            }
+            else if (hasCustomInterceptors)
             {
                 await InvokeFailedAsync(command, dbCommand, exception, cancellationToken).ConfigureAwait(false);
             }
@@ -720,14 +598,20 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         var connection = await _connectionFactory.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         var dbCommand = CreateCommandOrDisposeConnection(connection);
         var commandResources = InquiryCommandResources.CreateScope(dbCommand, connection);
+        var telemetry = ActiveTelemetryOnly;
+        InquiryTelemetryInterceptor.TelemetryScope telemetryScope = default;
+        var hasCustomInterceptors = telemetry is null && HasActiveInterceptors;
 
         try
         {
             InitializeCommandSync(dbCommand, command);
-            if (HasInterceptors)
+            if (telemetry is not null)
             {
-                await InvokeInitializedAsync(dbCommand, command, cancellationToken).ConfigureAwait(false);
-                await InvokeExecutingAsync(command, dbCommand, cancellationToken).ConfigureAwait(false);
+                telemetryScope = telemetry.Start(dbCommand);
+            }
+            else if (hasCustomInterceptors)
+            {
+                await InvokeInitializedAndExecutingAsync(command, dbCommand, cancellationToken).ConfigureAwait(false);
             }
 
             await MaybePrepareAsync(dbCommand, cancellationToken).ConfigureAwait(false);
@@ -736,7 +620,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
             materializer = InquiryMaterializerBinding.Bind(materializer, reader);
             if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                if (HasInterceptors)
+                if (telemetry is not null)
+                {
+                    telemetry.Complete(in telemetryScope, recordsAffected: null);
+                }
+                else if (hasCustomInterceptors)
                 {
                     await InvokeExecutedAsync(command, dbCommand, recordsAffected: null, cancellationToken).ConfigureAwait(false);
                 }
@@ -750,7 +638,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
                 throw new InvalidOperationException("QuerySingleOrDefaultAsync expected zero or one row, but the query returned multiple rows.");
             }
 
-            if (HasInterceptors)
+            if (telemetry is not null)
+            {
+                telemetry.Complete(in telemetryScope, recordsAffected: null);
+            }
+            else if (hasCustomInterceptors)
             {
                 await InvokeExecutedAsync(command, dbCommand, recordsAffected: null, cancellationToken).ConfigureAwait(false);
             }
@@ -762,7 +654,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         {
             var normalized = InquiryCancellation.AssociateWithCallerToken(exception, cancellationToken);
             commandResources.Capture(normalized);
-            if (HasInterceptors)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, normalized);
+            }
+            else if (hasCustomInterceptors)
             {
                 await InvokeFailedAsync(command, dbCommand, normalized, cancellationToken).ConfigureAwait(false);
             }
@@ -772,7 +668,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         catch (Exception exception)
         {
             commandResources.Capture(exception);
-            if (HasInterceptors)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, exception);
+            }
+            else if (hasCustomInterceptors)
             {
                 await InvokeFailedAsync(command, dbCommand, exception, cancellationToken).ConfigureAwait(false);
             }
@@ -798,14 +698,20 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         var connection = await _connectionFactory.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         var dbCommand = CreateCommandOrDisposeConnection(connection);
         var commandResources = InquiryCommandResources.CreateScope(dbCommand, connection);
+        var telemetry = ActiveTelemetryOnly;
+        InquiryTelemetryInterceptor.TelemetryScope telemetryScope = default;
+        var hasCustomInterceptors = telemetry is null && HasActiveInterceptors;
 
         try
         {
             InitializeCommandSync(dbCommand, command);
-            if (HasInterceptors)
+            if (telemetry is not null)
             {
-                await InvokeInitializedAsync(dbCommand, command, cancellationToken).ConfigureAwait(false);
-                await InvokeExecutingAsync(command, dbCommand, cancellationToken).ConfigureAwait(false);
+                telemetryScope = telemetry.Start(dbCommand);
+            }
+            else if (hasCustomInterceptors)
+            {
+                await InvokeInitializedAndExecutingAsync(command, dbCommand, cancellationToken).ConfigureAwait(false);
             }
 
             await MaybePrepareAsync(dbCommand, cancellationToken).ConfigureAwait(false);
@@ -814,7 +720,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
             materializer = InquiryMaterializerBinding.Bind<T, TMaterializer>(materializer, reader);
             if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                if (HasInterceptors)
+                if (telemetry is not null)
+                {
+                    telemetry.Complete(in telemetryScope, recordsAffected: null);
+                }
+                else if (hasCustomInterceptors)
                 {
                     await InvokeExecutedAsync(command, dbCommand, recordsAffected: null, cancellationToken).ConfigureAwait(false);
                 }
@@ -828,7 +738,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
                 throw new InvalidOperationException("QuerySingleOrDefaultAsync expected zero or one row, but the query returned multiple rows.");
             }
 
-            if (HasInterceptors)
+            if (telemetry is not null)
+            {
+                telemetry.Complete(in telemetryScope, recordsAffected: null);
+            }
+            else if (hasCustomInterceptors)
             {
                 await InvokeExecutedAsync(command, dbCommand, recordsAffected: null, cancellationToken).ConfigureAwait(false);
             }
@@ -840,7 +754,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         {
             var normalized = InquiryCancellation.AssociateWithCallerToken(exception, cancellationToken);
             commandResources.Capture(normalized);
-            if (HasInterceptors)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, normalized);
+            }
+            else if (hasCustomInterceptors)
             {
                 await InvokeFailedAsync(command, dbCommand, normalized, cancellationToken).ConfigureAwait(false);
             }
@@ -850,7 +768,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         catch (Exception exception)
         {
             commandResources.Capture(exception);
-            if (HasInterceptors)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, exception);
+            }
+            else if (hasCustomInterceptors)
             {
                 await InvokeFailedAsync(command, dbCommand, exception, cancellationToken).ConfigureAwait(false);
             }
@@ -1109,137 +1031,16 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         }
     }
 
-    [System.Diagnostics.CodeAnalysis.SuppressMessage("Critical Code Smell", "S4456:Parameter validation in yielding methods should be wrapped", Justification = "Published behaviour: argument errors surface on first enumeration. Splitting the method would make them throw eagerly.")]
-    private async IAsyncEnumerable<T> QueryGeneratedCore<T, TArgs, TMaterializer>(
+    private InquiryGeneratedQueryStream<T, TArgs, TMaterializer> QueryGeneratedCore<T, TArgs, TMaterializer>(
         string commandText,
         CommandType commandType,
         TArgs args,
         Action<DbCommand, TArgs> bindParameters,
         TMaterializer materializer,
-        [EnumeratorCancellation] CancellationToken cancellationToken)
+        CancellationToken cancellationToken)
         where T : class
         where TMaterializer : struct, IInquiryEntityMaterializer<T>
-    {
-        ArgumentNullException.ThrowIfNull(commandText);
-
-        ArgumentNullException.ThrowIfNull(bindParameters);
-
-        var connection = await _connectionFactory.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        var dbCommand = CreateCommandOrDisposeConnection(connection);
-        var commandResources = InquiryCommandResources.CreateScope(dbCommand, connection);
-        InquiryCommand? interceptorCommand = null;
-        DbDataReader? reader = null;
-        try
-        {
-            try
-            {
-                // Lazy: only allocate the InquiryCommand if interceptors need to observe the command.
-                interceptorCommand = HasActiveInterceptors ? new InquiryCommand(commandText, commandType) : null;
-                dbCommand.CommandText = commandText;
-                dbCommand.CommandType = commandType;
-                bindParameters(dbCommand, args);
-                _connectionFactory.FinalizeCommand(dbCommand);
-            }
-            catch (Exception exception) { commandResources.Capture(exception); InquiryCancellation.ThrowIfRequiresCallerToken(exception, cancellationToken); throw; }
-            if (interceptorCommand is not null)
-            {
-                try
-                {
-                    await InvokeInitializedAsync(dbCommand, interceptorCommand, cancellationToken).ConfigureAwait(false);
-                    await InvokeExecutingAsync(interceptorCommand, dbCommand, cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception exception)
-                {
-                    commandResources.Capture(exception);
-                    await InvokeFailedAsync(interceptorCommand, dbCommand, exception, cancellationToken).ConfigureAwait(false);
-                    InquiryCancellation.ThrowIfRequiresCallerToken(exception, cancellationToken);
-                    throw;
-                }
-            }
-
-            try
-            {
-                await MaybePrepareAsync(dbCommand, cancellationToken).ConfigureAwait(false);
-                reader = await dbCommand.ExecuteReaderAsync(SequentialReadBehavior, cancellationToken).ConfigureAwait(false);
-                commandResources.OwnReader(reader);
-                materializer = InquiryMaterializerBinding.Bind<T, TMaterializer>(materializer, reader);
-            }
-            catch (Exception exception)
-            {
-                commandResources.Capture(exception);
-                if (interceptorCommand is not null)
-                {
-                    await InvokeFailedAsync(interceptorCommand, dbCommand, exception, cancellationToken).ConfigureAwait(false);
-                }
-
-                InquiryCancellation.ThrowIfRequiresCallerToken(exception, cancellationToken);
-                throw;
-            }
-
-            while (true)
-            {
-                bool hasRow;
-                try
-                {
-                    hasRow = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception exception)
-                {
-                    commandResources.Capture(exception);
-                    if (interceptorCommand is not null)
-                    {
-                        await InvokeFailedAsync(interceptorCommand, dbCommand, exception, cancellationToken).ConfigureAwait(false);
-                    }
-
-                    InquiryCancellation.ThrowIfRequiresCallerToken(exception, cancellationToken);
-                    throw;
-                }
-
-                if (!hasRow)
-                {
-                    break;
-                }
-
-                T item;
-                try
-                {
-                    item = materializer.Materialize(reader);
-                }
-                catch (Exception exception)
-                {
-                    commandResources.Capture(exception);
-                    if (interceptorCommand is not null)
-                    {
-                        await InvokeFailedAsync(interceptorCommand, dbCommand, exception, cancellationToken).ConfigureAwait(false);
-                    }
-
-                    InquiryCancellation.ThrowIfRequiresCallerToken(exception, cancellationToken);
-                    throw;
-                }
-
-                yield return item;
-            }
-
-            if (interceptorCommand is not null)
-            {
-                try
-                {
-                    await InvokeExecutedAsync(interceptorCommand, dbCommand, recordsAffected: null, cancellationToken).ConfigureAwait(false);
-                }
-                catch (Exception exception)
-                {
-                    commandResources.Capture(exception);
-                    await InvokeFailedAsync(interceptorCommand, dbCommand, exception, cancellationToken).ConfigureAwait(false);
-                    InquiryCancellation.ThrowIfRequiresCallerToken(exception, cancellationToken);
-                    throw;
-                }
-            }
-        }
-        finally
-        {
-            await commandResources.DisposeAsync().ConfigureAwait(false);
-        }
-    }
+        => new(this, commandText, commandType, args, bindParameters, materializer, cancellationToken);
 
     private async Task<IReadOnlyList<T>> QueryListGeneratedCore<T, TArgs, TMaterializer>(
         string commandText,
@@ -1259,34 +1060,66 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         var connection = await _connectionFactory.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         var dbCommand = CreateCommandOrDisposeConnection(connection);
         var commandResources = InquiryCommandResources.CreateScope(dbCommand, connection);
+        var telemetry = ActiveTelemetryOnly;
+        InquiryTelemetryInterceptor.TelemetryScope telemetryScope = default;
         InquiryCommand? interceptorCommand = null;
 
         object? rows = null;
         try
         {
-            // Lazy: only allocate the InquiryCommand if interceptors need to observe the command.
-            interceptorCommand = HasActiveInterceptors ? new InquiryCommand(commandText, commandType) : null;
+            // Lazy: only allocate the InquiryCommand if custom interceptors need to observe the command.
+            interceptorCommand = telemetry is null && HasActiveInterceptors ? new InquiryCommand(commandText, commandType) : null;
             dbCommand.CommandText = commandText;
             dbCommand.CommandType = commandType;
             bindParameters(dbCommand, args);
             _connectionFactory.FinalizeCommand(dbCommand);
-            if (interceptorCommand is not null)
+            if (telemetry is not null)
             {
-                await InvokeInitializedAsync(dbCommand, interceptorCommand, cancellationToken).ConfigureAwait(false);
-                await InvokeExecutingAsync(interceptorCommand, dbCommand, cancellationToken).ConfigureAwait(false);
+                telemetryScope = telemetry.Start(dbCommand);
+            }
+            else if (interceptorCommand is not null)
+            {
+                await InvokeInitializedAndExecutingAsync(interceptorCommand, dbCommand, cancellationToken).ConfigureAwait(false);
             }
 
             await MaybePrepareAsync(dbCommand, cancellationToken).ConfigureAwait(false);
             var reader = await dbCommand.ExecuteReaderAsync(SequentialReadBehavior, cancellationToken).ConfigureAwait(false);
             commandResources.OwnReader(reader);
             materializer = InquiryMaterializerBinding.Bind<T, TMaterializer>(materializer, reader);
-            rows = InquiryBufferedList<T>.Start(capacityHint);
+            var list = capacityHint > 0 ? new List<T>(capacityHint) : new List<T>();
+            rows = list;
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                InquiryBufferedList<T>.Add(ref rows, materializer.Materialize(reader));
+                var item = materializer.Materialize(reader);
+                if (list.Count == list.Capacity && list.Count >= InquiryBufferedList<T>.PoolThreshold)
+                {
+                    var pooled = InquiryBufferedList<T>.Promote(list, item);
+                    rows = pooled;
+                    var segment = pooled.CurrentSegment;
+                    var index = pooled.CurrentIndex;
+                    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        if ((uint)index >= (uint)segment.Length)
+                        {
+                            segment = pooled.AdvanceSegment(index);
+                            index = 0;
+                        }
+
+                        segment[index++] = materializer.Materialize(reader);
+                    }
+
+                    pooled.CommitIndex(index);
+                    break;
+                }
+
+                list.Add(item);
             }
 
-            if (interceptorCommand is not null)
+            if (telemetry is not null)
+            {
+                telemetry.Complete(in telemetryScope, recordsAffected: null);
+            }
+            else if (interceptorCommand is not null)
             {
                 await InvokeExecutedAsync(interceptorCommand, dbCommand, recordsAffected: null, cancellationToken).ConfigureAwait(false);
             }
@@ -1298,7 +1131,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         {
             var normalized = InquiryCancellation.AssociateWithCallerToken(exception, cancellationToken);
             commandResources.Capture(normalized);
-            if (interceptorCommand is not null)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, normalized);
+            }
+            else if (interceptorCommand is not null)
             {
                 await InvokeFailedAsync(interceptorCommand, dbCommand, normalized, cancellationToken).ConfigureAwait(false);
             }
@@ -1308,7 +1145,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         catch (Exception exception)
         {
             commandResources.Capture(exception);
-            if (interceptorCommand is not null)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, exception);
+            }
+            else if (interceptorCommand is not null)
             {
                 await InvokeFailedAsync(interceptorCommand, dbCommand, exception, cancellationToken).ConfigureAwait(false);
             }
@@ -1350,19 +1191,24 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         var connection = await _connectionFactory.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         var dbCommand = CreateCommandOrDisposeConnection(connection);
         var commandResources = InquiryCommandResources.CreateScope(dbCommand, connection);
+        var telemetry = ActiveTelemetryOnly;
+        InquiryTelemetryInterceptor.TelemetryScope telemetryScope = default;
         InquiryCommand? interceptorCommand = null;
 
         try
         {
-            interceptorCommand = HasActiveInterceptors ? new InquiryCommand(commandText, commandType) : null;
+            interceptorCommand = telemetry is null && HasActiveInterceptors ? new InquiryCommand(commandText, commandType) : null;
             dbCommand.CommandText = commandText;
             dbCommand.CommandType = commandType;
             bindParameters(dbCommand, args);
             _connectionFactory.FinalizeCommand(dbCommand);
-            if (interceptorCommand is not null)
+            if (telemetry is not null)
             {
-                await InvokeInitializedAsync(dbCommand, interceptorCommand, cancellationToken).ConfigureAwait(false);
-                await InvokeExecutingAsync(interceptorCommand, dbCommand, cancellationToken).ConfigureAwait(false);
+                telemetryScope = telemetry.Start(dbCommand);
+            }
+            else if (interceptorCommand is not null)
+            {
+                await InvokeInitializedAndExecutingAsync(interceptorCommand, dbCommand, cancellationToken).ConfigureAwait(false);
             }
 
             await MaybePrepareAsync(dbCommand, cancellationToken).ConfigureAwait(false);
@@ -1371,7 +1217,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
             materializer = InquiryMaterializerBinding.Bind<T, TMaterializer>(materializer, reader);
             if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                if (interceptorCommand is not null)
+                if (telemetry is not null)
+                {
+                    telemetry.Complete(in telemetryScope, recordsAffected: null);
+                }
+                else if (interceptorCommand is not null)
                 {
                     await InvokeExecutedAsync(interceptorCommand, dbCommand, recordsAffected: null, cancellationToken).ConfigureAwait(false);
                 }
@@ -1385,7 +1235,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
                 throw new InvalidOperationException("QuerySingleOrDefaultAsync expected zero or one row, but the query returned multiple rows.");
             }
 
-            if (interceptorCommand is not null)
+            if (telemetry is not null)
+            {
+                telemetry.Complete(in telemetryScope, recordsAffected: null);
+            }
+            else if (interceptorCommand is not null)
             {
                 await InvokeExecutedAsync(interceptorCommand, dbCommand, recordsAffected: null, cancellationToken).ConfigureAwait(false);
             }
@@ -1397,7 +1251,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         {
             var normalized = InquiryCancellation.AssociateWithCallerToken(exception, cancellationToken);
             commandResources.Capture(normalized);
-            if (interceptorCommand is not null)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, normalized);
+            }
+            else if (interceptorCommand is not null)
             {
                 await InvokeFailedAsync(interceptorCommand, dbCommand, normalized, cancellationToken).ConfigureAwait(false);
             }
@@ -1407,7 +1265,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         catch (Exception exception)
         {
             commandResources.Capture(exception);
-            if (interceptorCommand is not null)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, exception);
+            }
+            else if (interceptorCommand is not null)
             {
                 await InvokeFailedAsync(interceptorCommand, dbCommand, exception, cancellationToken).ConfigureAwait(false);
             }
@@ -1428,20 +1290,30 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         var connection = await _connectionFactory.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         var dbCommand = CreateCommandOrDisposeConnection(connection);
         var commandResources = InquiryCommandResources.CreateScope(dbCommand, connection);
+        var telemetry = ActiveTelemetryOnly;
+        InquiryTelemetryInterceptor.TelemetryScope telemetryScope = default;
+        var hasCustomInterceptors = telemetry is null && HasActiveInterceptors;
 
         try
         {
             InitializeCommandSync(dbCommand, command);
-            if (HasInterceptors)
+            if (telemetry is not null)
             {
-                await InvokeInitializedAsync(dbCommand, command, cancellationToken).ConfigureAwait(false);
-                await InvokeExecutingAsync(command, dbCommand, cancellationToken).ConfigureAwait(false);
+                telemetryScope = telemetry.Start(dbCommand);
+            }
+            else if (hasCustomInterceptors)
+            {
+                await InvokeInitializedAndExecutingAsync(command, dbCommand, cancellationToken).ConfigureAwait(false);
             }
 
             await MaybePrepareAsync(dbCommand, cancellationToken).ConfigureAwait(false);
             var recordsAffected = await InquiryCancellation.AwaitExecutionAsync(dbCommand.ExecuteNonQueryAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
 
-            if (HasInterceptors)
+            if (telemetry is not null)
+            {
+                telemetry.Complete(in telemetryScope, recordsAffected);
+            }
+            else if (hasCustomInterceptors)
             {
                 await InvokeExecutedAsync(command, dbCommand, recordsAffected, cancellationToken).ConfigureAwait(false);
             }
@@ -1453,7 +1325,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         {
             var normalized = InquiryCancellation.AssociateWithCallerToken(exception, cancellationToken);
             commandResources.Capture(normalized);
-            if (HasInterceptors)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, normalized);
+            }
+            else if (hasCustomInterceptors)
             {
                 await InvokeFailedAsync(command, dbCommand, normalized, cancellationToken).ConfigureAwait(false);
             }
@@ -1463,7 +1339,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         catch (Exception exception)
         {
             commandResources.Capture(exception);
-            if (HasInterceptors)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, exception);
+            }
+            else if (hasCustomInterceptors)
             {
                 await InvokeFailedAsync(command, dbCommand, exception, cancellationToken).ConfigureAwait(false);
             }
@@ -1500,14 +1380,20 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         var connection = await _connectionFactory.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         var dbCommand = CreateCommandOrDisposeConnection(connection);
         var commandResources = InquiryCommandResources.CreateScope(dbCommand, connection);
+        var telemetry = ActiveTelemetryOnly;
+        InquiryTelemetryInterceptor.TelemetryScope telemetryScope = default;
+        var hasCustomInterceptors = telemetry is null && HasActiveInterceptors;
 
         try
         {
             InitializeCommandSync(dbCommand, command);
-            if (HasInterceptors)
+            if (telemetry is not null)
             {
-                await InvokeInitializedAsync(dbCommand, command, cancellationToken).ConfigureAwait(false);
-                await InvokeExecutingAsync(command, dbCommand, cancellationToken).ConfigureAwait(false);
+                telemetryScope = telemetry.Start(dbCommand);
+            }
+            else if (hasCustomInterceptors)
+            {
+                await InvokeInitializedAndExecutingAsync(command, dbCommand, cancellationToken).ConfigureAwait(false);
             }
 
             await MaybePrepareAsync(dbCommand, cancellationToken).ConfigureAwait(false);
@@ -1516,7 +1402,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
             // Convert before Executed. A conversion failure must report Failed only.
             var result = ScalarConvert.From<T>(value);
 
-            if (HasInterceptors)
+            if (telemetry is not null)
+            {
+                telemetry.Complete(in telemetryScope, recordsAffected: null);
+            }
+            else if (hasCustomInterceptors)
             {
                 await InvokeExecutedAsync(command, dbCommand, recordsAffected: null, cancellationToken).ConfigureAwait(false);
             }
@@ -1531,7 +1421,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
             // Inquiry contract by associating the failure with the caller token that reached ADO.NET.
             var normalized = InquiryCancellation.AssociateWithCallerToken(exception, cancellationToken);
             commandResources.Capture(normalized);
-            if (HasInterceptors)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, normalized);
+            }
+            else if (hasCustomInterceptors)
             {
                 await InvokeFailedAsync(command, dbCommand, normalized, cancellationToken).ConfigureAwait(false);
             }
@@ -1541,7 +1435,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         catch (Exception exception)
         {
             commandResources.Capture(exception);
-            if (HasInterceptors)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, exception);
+            }
+            else if (hasCustomInterceptors)
             {
                 await InvokeFailedAsync(command, dbCommand, exception, cancellationToken).ConfigureAwait(false);
             }
@@ -1593,8 +1491,7 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
             InitializeCommandSync(dbCommand, command);
             if (HasInterceptors)
             {
-                await InvokeInitializedAsync(dbCommand, command, cancellationToken).ConfigureAwait(false);
-                await InvokeExecutingAsync(command, dbCommand, cancellationToken).ConfigureAwait(false);
+                await InvokeInitializedAndExecutingAsync(command, dbCommand, cancellationToken).ConfigureAwait(false);
             }
 
             // No Prepare: a procedure call with output parameters runs once; preparing it adds a
@@ -1667,8 +1564,7 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
             _connectionFactory.FinalizeCommand(dbCommand);
             if (interceptorCommand is not null)
             {
-                await InvokeInitializedAsync(dbCommand, interceptorCommand, cancellationToken).ConfigureAwait(false);
-                await InvokeExecutingAsync(interceptorCommand, dbCommand, cancellationToken).ConfigureAwait(false);
+                await InvokeInitializedAndExecutingAsync(interceptorCommand, dbCommand, cancellationToken).ConfigureAwait(false);
             }
 
             var recordsAffected = await InquiryCancellation.AwaitExecutionAsync(dbCommand.ExecuteNonQueryAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
@@ -1725,19 +1621,24 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         var connection = await _connectionFactory.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         var dbCommand = CreateCommandOrDisposeConnection(connection);
         var commandResources = InquiryCommandResources.CreateScope(dbCommand, connection);
+        var telemetry = ActiveTelemetryOnly;
+        InquiryTelemetryInterceptor.TelemetryScope telemetryScope = default;
         InquiryCommand? interceptorCommand = null;
 
         try
         {
-            interceptorCommand = HasActiveInterceptors ? new InquiryCommand(commandText, commandType) : null;
+            interceptorCommand = telemetry is null && HasActiveInterceptors ? new InquiryCommand(commandText, commandType) : null;
             dbCommand.CommandText = commandText;
             dbCommand.CommandType = commandType;
             bindParameters(dbCommand, args);
             _connectionFactory.FinalizeCommand(dbCommand);
-            if (interceptorCommand is not null)
+            if (telemetry is not null)
             {
-                await InvokeInitializedAsync(dbCommand, interceptorCommand, cancellationToken).ConfigureAwait(false);
-                await InvokeExecutingAsync(interceptorCommand, dbCommand, cancellationToken).ConfigureAwait(false);
+                telemetryScope = telemetry.Start(dbCommand);
+            }
+            else if (interceptorCommand is not null)
+            {
+                await InvokeInitializedAndExecutingAsync(interceptorCommand, dbCommand, cancellationToken).ConfigureAwait(false);
             }
 
             await MaybePrepareAsync(dbCommand, cancellationToken).ConfigureAwait(false);
@@ -1748,7 +1649,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
             materializer = InquiryMaterializerBinding.Bind<T, TMaterializer>(materializer, reader);
             if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                if (interceptorCommand is not null)
+                if (telemetry is not null)
+                {
+                    telemetry.Complete(in telemetryScope, recordsAffected: null);
+                }
+                else if (interceptorCommand is not null)
                 {
                     await InvokeExecutedAsync(interceptorCommand, dbCommand, recordsAffected: null, cancellationToken).ConfigureAwait(false);
                 }
@@ -1757,7 +1662,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
             }
 
             var result = materializer.Materialize(reader);
-            if (interceptorCommand is not null)
+            if (telemetry is not null)
+            {
+                telemetry.Complete(in telemetryScope, recordsAffected: null);
+            }
+            else if (interceptorCommand is not null)
             {
                 await InvokeExecutedAsync(interceptorCommand, dbCommand, recordsAffected: null, cancellationToken).ConfigureAwait(false);
             }
@@ -1769,7 +1678,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         {
             var normalized = InquiryCancellation.AssociateWithCallerToken(exception, cancellationToken);
             commandResources.Capture(normalized);
-            if (interceptorCommand is not null)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, normalized);
+            }
+            else if (interceptorCommand is not null)
             {
                 await InvokeFailedAsync(interceptorCommand, dbCommand, normalized, cancellationToken).ConfigureAwait(false);
             }
@@ -1779,7 +1692,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         catch (Exception exception)
         {
             commandResources.Capture(exception);
-            if (interceptorCommand is not null)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, exception);
+            }
+            else if (interceptorCommand is not null)
             {
                 await InvokeFailedAsync(interceptorCommand, dbCommand, exception, cancellationToken).ConfigureAwait(false);
             }
@@ -1806,19 +1723,24 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         var connection = await _connectionFactory.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         var dbCommand = CreateCommandOrDisposeConnection(connection);
         var commandResources = InquiryCommandResources.CreateScope(dbCommand, connection);
+        var telemetry = ActiveTelemetryOnly;
+        InquiryTelemetryInterceptor.TelemetryScope telemetryScope = default;
         InquiryCommand? interceptorCommand = null;
 
         try
         {
-            interceptorCommand = HasActiveInterceptors ? new InquiryCommand(commandText, commandType) : null;
+            interceptorCommand = telemetry is null && HasActiveInterceptors ? new InquiryCommand(commandText, commandType) : null;
             dbCommand.CommandText = commandText;
             dbCommand.CommandType = commandType;
             bindParameters(dbCommand, args);
             _connectionFactory.FinalizeCommand(dbCommand);
-            if (interceptorCommand is not null)
+            if (telemetry is not null)
             {
-                await InvokeInitializedAsync(dbCommand, interceptorCommand, cancellationToken).ConfigureAwait(false);
-                await InvokeExecutingAsync(interceptorCommand, dbCommand, cancellationToken).ConfigureAwait(false);
+                telemetryScope = telemetry.Start(dbCommand);
+            }
+            else if (interceptorCommand is not null)
+            {
+                await InvokeInitializedAndExecutingAsync(interceptorCommand, dbCommand, cancellationToken).ConfigureAwait(false);
             }
 
             await MaybePrepareAsync(dbCommand, cancellationToken).ConfigureAwait(false);
@@ -1827,7 +1749,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
             // Convert before Executed. A conversion failure must report Failed only.
             var result = ScalarConvert.From<T>(value);
 
-            if (interceptorCommand is not null)
+            if (telemetry is not null)
+            {
+                telemetry.Complete(in telemetryScope, recordsAffected: null);
+            }
+            else if (interceptorCommand is not null)
             {
                 await InvokeExecutedAsync(interceptorCommand, dbCommand, recordsAffected: null, cancellationToken).ConfigureAwait(false);
             }
@@ -1839,7 +1765,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         {
             var normalized = InquiryCancellation.AssociateWithCallerToken(exception, cancellationToken);
             commandResources.Capture(normalized);
-            if (interceptorCommand is not null)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, normalized);
+            }
+            else if (interceptorCommand is not null)
             {
                 await InvokeFailedAsync(interceptorCommand, dbCommand, normalized, cancellationToken).ConfigureAwait(false);
             }
@@ -1849,7 +1779,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         catch (Exception exception)
         {
             commandResources.Capture(exception);
-            if (interceptorCommand is not null)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, exception);
+            }
+            else if (interceptorCommand is not null)
             {
                 await InvokeFailedAsync(interceptorCommand, dbCommand, exception, cancellationToken).ConfigureAwait(false);
             }
@@ -1876,28 +1810,36 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         var connection = await _connectionFactory.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         var dbCommand = CreateCommandOrDisposeConnection(connection);
         var commandResources = InquiryCommandResources.CreateScope(dbCommand, connection);
+        var telemetry = ActiveTelemetryOnly;
+        InquiryTelemetryInterceptor.TelemetryScope telemetryScope = default;
         InquiryCommand? interceptorCommand = null;
 
         try
         {
-            // Lazy: only allocate the InquiryCommand if interceptors are present (and only for the
-            // failure path if execution throws before the first interceptor call).
-            interceptorCommand = HasActiveInterceptors ? new InquiryCommand(commandText, commandType) : null;
+            // Lazy: only allocate the InquiryCommand if custom interceptors are present.
+            interceptorCommand = telemetry is null && HasActiveInterceptors ? new InquiryCommand(commandText, commandType) : null;
             dbCommand.CommandText = commandText;
             dbCommand.CommandType = commandType;
             bindParameters(dbCommand, args);
             _connectionFactory.FinalizeCommand(dbCommand);
 
-            if (interceptorCommand is not null)
+            if (telemetry is not null)
             {
-                await InvokeInitializedAsync(dbCommand, interceptorCommand, cancellationToken).ConfigureAwait(false);
-                await InvokeExecutingAsync(interceptorCommand, dbCommand, cancellationToken).ConfigureAwait(false);
+                telemetryScope = telemetry.Start(dbCommand);
+            }
+            else if (interceptorCommand is not null)
+            {
+                await InvokeInitializedAndExecutingAsync(interceptorCommand, dbCommand, cancellationToken).ConfigureAwait(false);
             }
 
             await MaybePrepareAsync(dbCommand, cancellationToken).ConfigureAwait(false);
             var recordsAffected = await InquiryCancellation.AwaitExecutionAsync(dbCommand.ExecuteNonQueryAsync(cancellationToken), cancellationToken).ConfigureAwait(false);
 
-            if (interceptorCommand is not null)
+            if (telemetry is not null)
+            {
+                telemetry.Complete(in telemetryScope, recordsAffected);
+            }
+            else if (interceptorCommand is not null)
             {
                 await InvokeExecutedAsync(interceptorCommand, dbCommand, recordsAffected, cancellationToken).ConfigureAwait(false);
             }
@@ -1909,7 +1851,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         {
             var normalized = InquiryCancellation.AssociateWithCallerToken(exception, cancellationToken);
             commandResources.Capture(normalized);
-            if (interceptorCommand is not null)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, normalized);
+            }
+            else if (interceptorCommand is not null)
             {
                 await InvokeFailedAsync(interceptorCommand, dbCommand, normalized, cancellationToken).ConfigureAwait(false);
             }
@@ -1919,7 +1865,11 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         catch (Exception exception)
         {
             commandResources.Capture(exception);
-            if (interceptorCommand is not null)
+            if (telemetry is not null)
+            {
+                telemetry.Fail(in telemetryScope, exception);
+            }
+            else if (interceptorCommand is not null)
             {
                 await InvokeFailedAsync(interceptorCommand, dbCommand, exception, cancellationToken).ConfigureAwait(false);
             }
@@ -1985,13 +1935,19 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
             (batchActivity, batchStartTimestamp, batchDbSystem) =
                 StartBatchActivity(connection, command.CommandText);
             transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
-            var hasActiveInterceptors = HasActiveInterceptors;
-            Func<IReadOnlyList<TItem>, CancellationToken, Task<int>>? interceptedRows = hasActiveInterceptors
-                ? ExecuteInterceptedChunkAsync
-                : null;
-            Func<IReadOnlyList<TItem>, CancellationToken, Task<int>>? interceptedChunk = hasActiveInterceptors
-                ? ExecuteInterceptedWholeChunkAsync
-                : null;
+            var telemetry = ActiveTelemetryOnly;
+            Func<IReadOnlyList<TItem>, CancellationToken, Task<int>>? interceptedRows = null;
+            Func<IReadOnlyList<TItem>, CancellationToken, Task<int>>? interceptedChunk = null;
+            if (telemetry is not null)
+            {
+                interceptedRows = ExecuteTelemetryRowsAsync;
+                interceptedChunk = ExecuteTelemetryWholeChunkAsync;
+            }
+            else if (HasActiveInterceptors)
+            {
+                interceptedRows = ExecuteInterceptedChunkAsync;
+                interceptedChunk = ExecuteInterceptedWholeChunkAsync;
+            }
             var total = await InquiryBatchCommandExecutor.ExecuteAsync(
                 connection, transaction, _connectionFactory, executionMode, _defaultCommandTimeoutSeconds,
                 _prepareEnabled,
@@ -2012,24 +1968,106 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
             batchActivity = null;
             return total;
 
+            async Task<int> ExecuteTelemetryRowsAsync(IReadOnlyList<TItem> chunk, CancellationToken token)
+            {
+                var dbCommand = CreateCommand(connection);
+                var resources = InquiryCommandResources.CreateScope(dbCommand);
+                InquiryTelemetryInterceptor.TelemetryScope scope = default;
+                try
+                {
+                    dbCommand.Transaction = transaction;
+                    dbCommand.CommandText = command.CommandText;
+                    dbCommand.CommandType = command.CommandType;
+                    command.BindItem!(new InquiryParameterTarget(dbCommand), chunk[0]);
+                    _connectionFactory.FinalizeCommand(dbCommand);
+
+                    scope = telemetry.Start(dbCommand);
+                    await MaybePrepareAsync(dbCommand, token).ConfigureAwait(false);
+                    var totalAffected = await dbCommand.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                    telemetry.Complete(in scope, totalAffected);
+                    scope = default;
+
+                    if (chunk.Count > 1)
+                    {
+                        var reuseState = new InquiryParameterReuseState(dbCommand);
+                        var reuseTarget = new InquiryParameterTarget(reuseState);
+                        for (var i = 1; i < chunk.Count; i++)
+                        {
+                            reuseState.BeginItem();
+                            command.BindItem(reuseTarget, chunk[i]);
+                            reuseState.CompleteItem();
+                            _connectionFactory.FinalizeCommand(dbCommand);
+                            scope = telemetry.Start(dbCommand);
+                            var affected = await dbCommand.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                            telemetry.Complete(in scope, affected);
+                            scope = default;
+                            totalAffected += affected;
+                        }
+                    }
+
+                    return totalAffected;
+                }
+                catch (Exception exception)
+                {
+                    resources.Capture(exception);
+                    telemetry.Fail(in scope, exception);
+                    throw;
+                }
+                finally
+                {
+                    await resources.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+
+            async Task<int> ExecuteTelemetryWholeChunkAsync(IReadOnlyList<TItem> chunk, CancellationToken token)
+            {
+                var commandText = command.GetChunkCommandText(chunk.Count);
+                var dbCommand = CreateCommand(connection);
+                var resources = InquiryCommandResources.CreateScope(dbCommand);
+                InquiryTelemetryInterceptor.TelemetryScope scope = default;
+                try
+                {
+                    dbCommand.Transaction = transaction;
+                    dbCommand.CommandText = commandText;
+                    dbCommand.CommandType = command.CommandType;
+                    _connectionFactory.InitializeBatchChunkCommand(dbCommand, chunk.Count);
+                    command.BindChunk!(dbCommand, chunk);
+                    _connectionFactory.FinalizeCommand(dbCommand);
+                    scope = telemetry.Start(dbCommand);
+                    await MaybePrepareAsync(dbCommand, token).ConfigureAwait(false);
+                    var affected = await dbCommand.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                    telemetry.Complete(in scope, affected);
+                    scope = default;
+                    return affected;
+                }
+                catch (Exception exception)
+                {
+                    resources.Capture(exception);
+                    telemetry.Fail(in scope, exception);
+                    throw;
+                }
+                finally
+                {
+                    await resources.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+
             async Task<int> ExecuteInterceptedChunkAsync(IReadOnlyList<TItem> chunk, CancellationToken token)
             {
                 var totalAffected = 0;
+                var interceptorCommand = new InquiryCommand(command.CommandText!, command.CommandType);
                 for (var i = 0; i < chunk.Count; i++)
                 {
                     var dbCommand = CreateCommand(connection);
                     var resources = InquiryCommandResources.CreateScope(dbCommand);
-                    InquiryCommand? interceptorCommand = null;
                     try
                     {
-                        interceptorCommand = new InquiryCommand(command.CommandText!, command.CommandType);
                         dbCommand.Transaction = transaction;
                         dbCommand.CommandText = command.CommandText;
                         dbCommand.CommandType = command.CommandType;
                         command.BindItem!(new InquiryParameterTarget(dbCommand), chunk[i]);
                         _connectionFactory.FinalizeCommand(dbCommand);
-                        await InvokeInitializedAsync(dbCommand, interceptorCommand, token).ConfigureAwait(false);
-                        await InvokeExecutingAsync(interceptorCommand, dbCommand, token).ConfigureAwait(false);
+                        await InvokeInitializedAndExecutingAsync(interceptorCommand, dbCommand, token).ConfigureAwait(false);
                         await MaybePrepareAsync(dbCommand, token).ConfigureAwait(false);
                         var affected = await dbCommand.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                         await InvokeExecutedAsync(interceptorCommand, dbCommand, affected, token).ConfigureAwait(false);
@@ -2038,11 +2076,7 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
                     catch (Exception exception)
                     {
                         resources.Capture(exception);
-                        if (interceptorCommand is not null)
-                        {
-                            await InvokeFailedAsync(interceptorCommand, dbCommand, exception, token).ConfigureAwait(false);
-                        }
-
+                        await InvokeFailedAsync(interceptorCommand, dbCommand, exception, token).ConfigureAwait(false);
                         throw;
                     }
                     finally
@@ -2069,8 +2103,7 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
                     _connectionFactory.InitializeBatchChunkCommand(dbCommand, chunk.Count);
                     command.BindChunk!(dbCommand, chunk);
                     _connectionFactory.FinalizeCommand(dbCommand);
-                    await InvokeInitializedAsync(dbCommand, interceptorCommand, token).ConfigureAwait(false);
-                    await InvokeExecutingAsync(interceptorCommand, dbCommand, token).ConfigureAwait(false);
+                    await InvokeInitializedAndExecutingAsync(interceptorCommand, dbCommand, token).ConfigureAwait(false);
                     await MaybePrepareAsync(dbCommand, token).ConfigureAwait(false);
                     var affected = await dbCommand.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                     await InvokeExecutedAsync(interceptorCommand, dbCommand, affected, token).ConfigureAwait(false);
@@ -2170,7 +2203,7 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
 
     // ---- Synchronous setup + interceptor slow paths --------------------------------------
 
-    private void InitializeCommandSync(DbCommand dbCommand, InquiryCommand command)
+    internal void InitializeCommandSync(DbCommand dbCommand, InquiryCommand command)
     {
         dbCommand.CommandText = command.CommandText;
         if (command.CommandType is not null)
@@ -2188,11 +2221,13 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         _connectionFactory.FinalizeCommand(dbCommand);
     }
 
-    private async ValueTask InvokeInitializedAsync(DbCommand dbCommand, InquiryCommand command, CancellationToken cancellationToken)
+    internal async ValueTask InvokeInitializedAndExecutingAsync(InquiryCommand command, DbCommand dbCommand, CancellationToken cancellationToken)
     {
         var context = new InquiryCommandContext(command, dbCommand);
-        foreach (var interceptor in _interceptors)
+        var interceptors = _interceptors;
+        for (var i = 0; i < interceptors.Length; i++)
         {
+            var interceptor = interceptors[i];
             if (interceptor is IInquiryInterceptorActivation { IsActive: false })
             {
                 continue;
@@ -2200,13 +2235,10 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
 
             await interceptor.CommandInitializedAsync(context, cancellationToken).ConfigureAwait(false);
         }
-    }
 
-    private async ValueTask InvokeExecutingAsync(InquiryCommand command, DbCommand dbCommand, CancellationToken cancellationToken)
-    {
-        var context = new InquiryCommandContext(command, dbCommand);
-        foreach (var interceptor in _interceptors)
+        for (var i = 0; i < interceptors.Length; i++)
         {
+            var interceptor = interceptors[i];
             if (interceptor is IInquiryInterceptorActivation { IsActive: false })
             {
                 continue;
@@ -2216,21 +2248,23 @@ internal sealed class InquiryRequestPipeline : IInquiryRequestPipeline
         }
     }
 
-    private async ValueTask InvokeExecutedAsync(InquiryCommand command, DbCommand dbCommand, int? recordsAffected, CancellationToken cancellationToken)
+    internal async ValueTask InvokeExecutedAsync(InquiryCommand command, DbCommand dbCommand, int? recordsAffected, CancellationToken cancellationToken)
     {
         var context = new InquiryCommandExecutedContext(command, dbCommand, recordsAffected);
-        foreach (var interceptor in _interceptors)
+        var interceptors = _interceptors;
+        for (var i = 0; i < interceptors.Length; i++)
         {
-            await interceptor.CommandExecutedAsync(context, cancellationToken).ConfigureAwait(false);
+            await interceptors[i].CommandExecutedAsync(context, cancellationToken).ConfigureAwait(false);
         }
     }
 
-    private async ValueTask InvokeFailedAsync(InquiryCommand command, DbCommand dbCommand, Exception exception, CancellationToken cancellationToken)
+    internal async ValueTask InvokeFailedAsync(InquiryCommand command, DbCommand dbCommand, Exception exception, CancellationToken cancellationToken)
     {
         var context = new InquiryCommandFailedContext(command, dbCommand, exception);
-        foreach (var interceptor in _interceptors)
+        var interceptors = _interceptors;
+        for (var i = 0; i < interceptors.Length; i++)
         {
-            await interceptor.CommandFailedAsync(context, cancellationToken).ConfigureAwait(false);
+            await interceptors[i].CommandFailedAsync(context, cancellationToken).ConfigureAwait(false);
         }
     }
 }

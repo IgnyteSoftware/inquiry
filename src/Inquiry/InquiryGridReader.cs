@@ -212,81 +212,211 @@ public sealed class InquiryGridReader : IAsyncDisposable
         // Validate eagerly, like every sibling read: an iterator body would not run until the first
         // MoveNextAsync, so a disposed grid or an exhausted result set would surface late.
         EnsureResultSet();
-        return ReadStreamCore<TEntity, TMaterializer>(materializer, new StreamGuard(), cancellationToken);
+        return new GridStream<TEntity, TMaterializer>(this, materializer, cancellationToken);
     }
 
-    private async IAsyncEnumerable<TEntity> ReadStreamCore<TEntity, TMaterializer>(
-        TMaterializer materializer,
-        StreamGuard guard,
-        [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken)
+    private sealed class GridStream<TEntity, TMaterializer> : IAsyncEnumerable<TEntity>, IAsyncEnumerator<TEntity>
         where TEntity : class
         where TMaterializer : struct, IInquiryEntityMaterializer<TEntity>
     {
-        // A second GetAsyncEnumerator on the returned sequence clones the compiler-generated state
-        // machine and re-runs this body against an already-advanced reader — which would materialize the
-        // FOLLOWING result set through this materializer and then skip past it, silently. The guard makes
-        // the sequence single-use; it also rejects two enumerators running concurrently over one reader.
-        guard.Enter();
+        private readonly InquiryGridReader _grid;
+        private readonly TMaterializer _initialMaterializer;
+        private readonly CancellationToken _methodToken;
 
-        // Re-validate: the eager check ran when the sequence was created, and the grid may have been
-        // disposed between then and the first MoveNextAsync.
-        EnsureResultSet();
-        _streaming = true;
+        private int _entered;
+        private int _state; // 0 = unstarted, 1 = reading, 2 = finished
+        private TMaterializer _materializer;
+        private CancellationToken _effectiveToken;
+        private CancellationTokenSource? _linkedCts;
+        private TEntity _current = default!;
 
-        try
+        internal GridStream(InquiryGridReader grid, TMaterializer materializer, CancellationToken cancellationToken)
         {
-            materializer = InquiryMaterializerBinding.Bind<TEntity, TMaterializer>(materializer, _reader);
-        }
-        catch (Exception exception)
-        {
-            await FailAsync(exception, cancellationToken).ConfigureAwait(false);
-            throw;
+            _grid = grid;
+            _initialMaterializer = materializer;
+            _materializer = materializer;
+            _methodToken = cancellationToken;
         }
 
-        // yield return cannot sit inside a try that has a catch, so each await is guarded separately —
-        // the same shape InquiryRequestPipeline.QueryAsync uses. RecordFailure is set-once, so the
-        // duplicated catch cannot double-record.
-        while (true)
+        public TEntity Current => _current;
+
+        public IAsyncEnumerator<TEntity> GetAsyncEnumerator(CancellationToken cancellationToken = default)
+        {
+            // A second GetAsyncEnumerator on the returned sequence would re-run against an already-advanced
+            // reader — materializing the FOLLOWING result set through this materializer. Reject single-use
+            // re-entry on first MoveNextAsync to match iterator semantics.
+            if (Interlocked.Exchange(ref _entered, 1) != 0)
+            {
+                return new DuplicateEnumerator();
+            }
+
+            if (!cancellationToken.CanBeCanceled || cancellationToken == _methodToken)
+            {
+                _effectiveToken = _methodToken;
+            }
+            else if (!_methodToken.CanBeCanceled)
+            {
+                _effectiveToken = cancellationToken;
+            }
+            else
+            {
+                _linkedCts = CancellationTokenSource.CreateLinkedTokenSource(_methodToken, cancellationToken);
+                _effectiveToken = _linkedCts.Token;
+            }
+
+            return this;
+        }
+
+        public ValueTask<bool> MoveNextAsync()
+        {
+            if (_state == 1)
+            {
+                var reader = _grid._reader;
+                Task<bool> readTask;
+                try
+                {
+                    readTask = reader.ReadAsync(_effectiveToken);
+                }
+                catch (Exception exception)
+                {
+                    return HandleReadFailureAsync(exception);
+                }
+
+                if (readTask.IsCompletedSuccessfully)
+                {
+                    if (readTask.Result)
+                    {
+                        try
+                        {
+                            _current = _materializer.Materialize(reader);
+                        }
+                        catch (Exception exception)
+                        {
+                            return HandleMaterializeFailureAsync(exception);
+                        }
+
+                        return new ValueTask<bool>(true);
+                    }
+
+                    return FinishAsync();
+                }
+
+                return AwaitReadAsync(readTask);
+            }
+
+            if (_state == 2)
+            {
+                return new ValueTask<bool>(false);
+            }
+
+            return StartAndReadFirstAsync();
+        }
+
+        private async ValueTask<bool> StartAndReadFirstAsync()
+        {
+            // Re-validate: the eager check ran when the sequence was created, and the grid may have been
+            // disposed between then and the first MoveNextAsync.
+            _grid.EnsureResultSet();
+            _grid._streaming = true;
+
+            try
+            {
+                _materializer = InquiryMaterializerBinding.Bind<TEntity, TMaterializer>(_initialMaterializer, _grid._reader);
+            }
+            catch (Exception exception)
+            {
+                _state = 2;
+                await _grid.FailAsync(exception, _effectiveToken).ConfigureAwait(false);
+                throw;
+            }
+
+            _state = 1;
+            return await MoveNextAsync().ConfigureAwait(false);
+        }
+
+        private async ValueTask<bool> AwaitReadAsync(Task<bool> readTask)
         {
             bool hasRow;
             try
             {
-                hasRow = await ReadRowAsync(cancellationToken).ConfigureAwait(false);
+                hasRow = await AwaitProviderAsync(readTask, _effectiveToken).ConfigureAwait(false);
             }
             catch (Exception exception)
             {
-                await FailAsync(exception, cancellationToken).ConfigureAwait(false);
+                _state = 2;
+                await _grid.FailAsync(exception, _effectiveToken).ConfigureAwait(false);
                 throw;
             }
 
             if (!hasRow)
             {
-                break;
+                return await FinishAsync().ConfigureAwait(false);
             }
 
-            TEntity item;
             try
             {
-                item = materializer.Materialize(_reader);
+                _current = _materializer.Materialize(_grid._reader);
+                return true;
             }
             catch (Exception exception)
             {
-                await FailAsync(exception, cancellationToken).ConfigureAwait(false);
+                _state = 2;
+                await _grid.FailAsync(exception, _effectiveToken).ConfigureAwait(false);
                 throw;
             }
-
-            yield return item;
         }
 
-        try
+        private async ValueTask<bool> FinishAsync()
         {
-            await AdvanceAsync(cancellationToken).ConfigureAwait(false);
-            _streaming = false;
+            _state = 2;
+            try
+            {
+                await _grid.AdvanceAsync(_effectiveToken).ConfigureAwait(false);
+                _grid._streaming = false;
+                return false;
+            }
+            catch (Exception exception)
+            {
+                await _grid.FailAsync(exception, _effectiveToken).ConfigureAwait(false);
+                throw;
+            }
         }
-        catch (Exception exception)
+
+        private async ValueTask<bool> HandleReadFailureAsync(Exception exception)
         {
-            await FailAsync(exception, cancellationToken).ConfigureAwait(false);
-            throw;
+            _state = 2;
+            var failure = NormalizeCancellation(exception, _effectiveToken) ?? exception;
+            await _grid.FailAsync(failure, _effectiveToken).ConfigureAwait(false);
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(failure);
+            return false;
+        }
+
+        private async ValueTask<bool> HandleMaterializeFailureAsync(Exception exception)
+        {
+            _state = 2;
+            await _grid.FailAsync(exception, _effectiveToken).ConfigureAwait(false);
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(exception);
+            return false;
+        }
+
+        public ValueTask DisposeAsync()
+        {
+            _state = 2;
+            _linkedCts?.Dispose();
+            _linkedCts = null;
+            return default;
+        }
+
+        private sealed class DuplicateEnumerator : IAsyncEnumerator<TEntity>
+        {
+            public TEntity Current => default!;
+
+            public ValueTask<bool> MoveNextAsync()
+                => throw new InvalidOperationException(
+                    "The sequence returned by ReadStreamAsync can only be enumerated once. Enumerating it " +
+                    "again would read the grid's next result set through this materializer.");
+
+            public ValueTask DisposeAsync() => default;
         }
     }
 
@@ -304,10 +434,33 @@ public sealed class InquiryGridReader : IAsyncDisposable
         try
         {
             materializer = InquiryMaterializerBinding.Bind<TEntity, TMaterializer>(materializer, _reader);
-            rows = InquiryBufferedList<TEntity>.Start(-1);
+            var list = new List<TEntity>();
+            rows = list;
             while (await ReadRowAsync(cancellationToken).ConfigureAwait(false))
             {
-                InquiryBufferedList<TEntity>.Add(ref rows, materializer.Materialize(_reader));
+                var item = materializer.Materialize(_reader);
+                if (list.Count == list.Capacity && list.Count >= InquiryBufferedList<TEntity>.PoolThreshold)
+                {
+                    var pooled = InquiryBufferedList<TEntity>.Promote(list, item);
+                    rows = pooled;
+                    var segment = pooled.CurrentSegment;
+                    var index = pooled.CurrentIndex;
+                    while (await ReadRowAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        if ((uint)index >= (uint)segment.Length)
+                        {
+                            segment = pooled.AdvanceSegment(index);
+                            index = 0;
+                        }
+
+                        segment[index++] = materializer.Materialize(_reader);
+                    }
+
+                    pooled.CommitIndex(index);
+                    break;
+                }
+
+                list.Add(item);
             }
 
             await AdvanceAsync(cancellationToken).ConfigureAwait(false);
@@ -426,7 +579,7 @@ public sealed class InquiryGridReader : IAsyncDisposable
         }
     }
 
-    private async Task AdvanceAsync(CancellationToken cancellationToken)
+    private ValueTask AdvanceAsync(CancellationToken cancellationToken)
     {
         Task<bool> next;
         try
@@ -438,26 +591,18 @@ public sealed class InquiryGridReader : IAsyncDisposable
             throw normalized;
         }
 
-        _hasResultSet = await AwaitProviderAsync(next, cancellationToken).ConfigureAwait(false);
+        if (next.IsCompletedSuccessfully)
+        {
+            _hasResultSet = next.Result;
+            return default;
+        }
+
+        return AwaitAdvanceAsync(next, cancellationToken);
     }
 
-    /// <summary>
-    /// One-shot gate for a streaming read. Async iterators hand out a fresh state machine on every
-    /// <c>GetAsyncEnumerator</c>, so the sequence itself carries no "already consumed" state — this does.
-    /// </summary>
-    private sealed class StreamGuard
+    private async ValueTask AwaitAdvanceAsync(Task<bool> next, CancellationToken cancellationToken)
     {
-        private int _entered;
-
-        internal void Enter()
-        {
-            if (Interlocked.Exchange(ref _entered, 1) != 0)
-            {
-                throw new InvalidOperationException(
-                    "The sequence returned by ReadStreamAsync can only be enumerated once. Enumerating it " +
-                    "again would read the grid's next result set through this materializer.");
-            }
-        }
+        _hasResultSet = await AwaitProviderAsync(next, cancellationToken).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
