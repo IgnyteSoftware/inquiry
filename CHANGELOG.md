@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.3] - 2026-12-08
+
 ### Added
 
 - `AcquireAppLockAsync` in `Ignyte.Inquiry.SqlServer` has an `IInquiry` overload that takes the application lock on the Inquiry transaction that is active on the current async flow. Code that runs inside a transaction but receives only `IInquiry`, such as a repository called from `ExecuteInTransactionAsync`, no longer needs hand-written `sp_getapplock` SQL. The lock, timeout and `SqlServerAppLockException` outcomes are the same as for the `IInquiryTransaction` overload. With no active transaction it throws `InvalidOperationException` and sends no SQL. The transactions guide shows both forms.
@@ -300,7 +302,8 @@ changelog and the immutable-tag ruleset; their artifacts remain on nuget.org.
 
 - The repository moved from a personal account to the [IgnyteSoftware](https://github.com/IgnyteSoftware) organization. Issue, pull-request, and documentation URLs now live under `github.com/IgnyteSoftware/inquiry`; the packages themselves are unaffected.
 
-[Unreleased]: https://github.com/IgnyteSoftware/inquiry/compare/v1.0.0-rc.2...HEAD
+[Unreleased]: https://github.com/IgnyteSoftware/inquiry/compare/v1.0.0-rc.3...HEAD
+[1.0.0-rc.3]: https://github.com/IgnyteSoftware/inquiry/compare/v1.0.0-rc.2...v1.0.0-rc.3
 [1.0.0-rc.2]: https://github.com/IgnyteSoftware/inquiry/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/IgnyteSoftware/inquiry/compare/v1.0.0-preview.12...v1.0.0-rc.1
 [1.0.0-preview.12]: https://github.com/IgnyteSoftware/inquiry/compare/v1.0.0-preview.11...v1.0.0-preview.12
