@@ -16,6 +16,22 @@ public sealed class QueryCheckIn
     public DateTime CheckedIn { get; set; }
 }
 
+[InquiryAdHoc]
+public sealed class QueryCheckInMatchedRow
+{
+    public int Id { get; set; }
+
+    public DateTime CheckedIn { get; set; }
+}
+
+[InquiryAdHoc]
+public sealed class QuerySchemaProbeRow
+{
+    public int SchemaId { get; set; }
+
+    public bool IsLive { get; set; }
+}
+
 public partial class QueryCheckInStore : InquiryStore<QueryCheckIn>
 {
     private const string ParameterType = "SELECT CAST(SQL_VARIANT_PROPERTY(@value, 'BaseType') AS NVARCHAR(128))";
@@ -35,6 +51,24 @@ public partial class QueryCheckInStore : InquiryStore<QueryCheckIn>
 
     [InquiryQuery(CountAt)]
     public partial Task<long> CountDeclaredAsync([InquiryParameter(DbType = DbType.DateTime)] DateTime value, CancellationToken cancellationToken = default);
+
+    [InquiryQuery("""
+        DECLARE @Matched TABLE (id INT NOT NULL, checked_in DATETIME NOT NULL)
+        INSERT INTO @Matched (id, checked_in)
+        SELECT id, checked_in FROM query_checkin WHERE id >= @minId
+        SELECT id AS Id, checked_in AS CheckedIn FROM @matched ORDER BY id
+        """)]
+    public partial Task<IReadOnlyList<QueryCheckInMatchedRow>> ListMatchedWithTableVariableAsync(int minId, CancellationToken cancellationToken = default);
+
+    [InquiryQuery("""
+        DECLARE @id int = SCHEMA_ID(@schema),
+                @isDbo bit = CASE WHEN @schema = N'dbo' THEN 1 ELSE 0 END
+        DECLARE @live bit = 0
+        IF EXISTS (SELECT 1 FROM sys.tables WHERE schema_id = @id AND name = @tableName)
+            SET @live = 1
+        SELECT @id AS SchemaId, CAST(CASE WHEN @isDbo = 1 AND @live = 1 THEN 1 ELSE 0 END AS bit) AS IsLive
+        """)]
+    public partial Task<QuerySchemaProbeRow?> ProbeSchemaWithMultiDeclareAsync(string schema, string tableName, CancellationToken cancellationToken = default);
 }
 
 /// <summary>Live #620 checks for [InquiryQuery]. The scenarios live in tests/Shared.</summary>
@@ -85,5 +119,29 @@ public sealed class HandwrittenQueryIntegrationTests
         Assert.Equal("datetime", await store.DeclaredTypeAsync(checkedIn));
         Assert.Equal(0, await store.CountDefaultAsync(checkedIn));
         Assert.Equal(1, await store.CountDeclaredAsync(checkedIn));
+    }
+
+    // #661: SQL Server [InquiryQuery] accepts DECLARE scalar and table variables alongside bound parameters.
+    [SkippableFact]
+    public async Task DeclareLocalAndTableVariablesExecuteAgainstSqlServer()
+    {
+        Skip.IfNot(_fixture.IsAvailable, _fixture.SkipReason);
+        await using var harness = await SqlServerTestHarness.CreateFromDdlAsync(
+            _fixture.AdminConnectionString, "CREATE TABLE query_checkin (id INT PRIMARY KEY, checked_in DATETIME NOT NULL)", "querydecl");
+        var store = harness.GetRequiredService<QueryCheckInStore>();
+        var t1 = new DateTime(2024, 1, 2, 3, 4, 5, 0, DateTimeKind.Unspecified);
+        var t2 = new DateTime(2024, 1, 2, 4, 5, 6, 0, DateTimeKind.Unspecified);
+        await store.InsertAsync(new QueryCheckIn { Id = 1, CheckedIn = t1 });
+        await store.InsertAsync(new QueryCheckIn { Id = 2, CheckedIn = t2 });
+
+        var matched = await store.ListMatchedWithTableVariableAsync(2);
+        var row = Assert.Single(matched);
+        Assert.Equal(2, row.Id);
+        Assert.Equal(t2, row.CheckedIn);
+
+        var probe = await store.ProbeSchemaWithMultiDeclareAsync("dbo", "query_checkin");
+        Assert.NotNull(probe);
+        Assert.True(probe.SchemaId > 0);
+        Assert.True(probe.IsLive);
     }
 }

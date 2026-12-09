@@ -290,13 +290,23 @@ internal static class SqlResultColumnReader
                 i++;
             }
 
-            if (i >= sql.Length || !(char.IsLetterOrDigit(sql[i]) || sql[i] == '_'))
+            if (i >= sql.Length || !(char.IsLetterOrDigit(sql[i]) || sql[i] == '_' || (dialect == SqlResultDialect.SqlServer && sql[i] is '#' or '$')))
             {
                 i = start + 1;
                 return Add(tokens, TokenKind.Symbol, "@", start, i);
             }
 
-            ReadWordChars(sql, dialect, ref i);
+            if (dialect == SqlResultDialect.SqlServer)
+            {
+                while (i < sql.Length && (char.IsLetterOrDigit(sql[i]) || sql[i] is '_' or '$' or '#' or '@'))
+                {
+                    i++;
+                }
+            }
+            else
+            {
+                ReadWordChars(sql, dialect, ref i);
+            }
             return Add(tokens, TokenKind.Parameter, sql.Substring(start, i - start), start, i);
         }
 
@@ -461,6 +471,27 @@ internal static class SqlResultColumnReader
                 i++;
             }
 
+            if (_dialect == SqlResultDialect.SqlServer)
+            {
+                while (Is(i, "DECLARE"))
+                {
+                    if (!SkipSqlServerDeclare(ref i))
+                    {
+                        return null;
+                    }
+
+                    while (IsSymbol(i, ";"))
+                    {
+                        i++;
+                    }
+                }
+
+                while (IsSymbol(i, "("))
+                {
+                    i++;
+                }
+            }
+
             if (Is(i, "WITH"))
             {
                 if (!SkipCommonTableExpressions(ref i))
@@ -498,6 +529,76 @@ internal static class SqlResultColumnReader
             }
 
             return max;
+        }
+
+        private bool SkipSqlServerDeclare(ref int i)
+        {
+            // Only skip local/table variable declarations (DECLARE @name ...), not cursor declarations.
+            if (i + 1 >= _tokens.Count ||
+                _tokens[i + 1].Kind != TokenKind.Parameter ||
+                _tokens[i + 1].Value.Length < 2 ||
+                _tokens[i + 1].Value[0] != '@' ||
+                _tokens[i + 1].Value[1] == '@')
+            {
+                return false;
+            }
+
+            i += 2;
+            var depth = 0;
+            var caseDepth = 0;
+            while (i < _tokens.Count)
+            {
+                var token = _tokens[i];
+                if (token.IsOpen)
+                {
+                    depth++;
+                }
+                else if (token.IsClose)
+                {
+                    if (--depth < 0)
+                    {
+                        return false;
+                    }
+                }
+                else if (depth == 0)
+                {
+                    var afterDot = i > 0 && _tokens[i - 1].IsSymbol(".");
+                    if (!afterDot && token.Is("CASE"))
+                    {
+                        caseDepth++;
+                    }
+                    else if (!afterDot && token.Is("END"))
+                    {
+                        if (--caseDepth < 0)
+                        {
+                            return false;
+                        }
+                    }
+                    else if (caseDepth == 0)
+                    {
+                        if (!afterDot && token.Is("CURSOR"))
+                        {
+                            return false;
+                        }
+
+                        if (token.IsSymbol(";"))
+                        {
+                            i++;
+                            return true;
+                        }
+
+                        if (!afterDot && token.Kind == TokenKind.Word &&
+                            (token.Is("SELECT") || token.Is("WITH") || _sqlServerStatementWords.Contains(token.Value)))
+                        {
+                            return true;
+                        }
+                    }
+                }
+
+                i++;
+            }
+
+            return depth == 0 && caseDepth == 0;
         }
 
         private bool SkipCommonTableExpressions(ref int i)

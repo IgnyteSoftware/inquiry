@@ -97,7 +97,7 @@ Write parameters with `@` on every dialect. The generated command uses the diale
 
 | Dialect | Accepted prefixes | Also skipped by the scan |
 |---|---|---|
-| SQL Server | `@` | `[bracketed]` identifiers, nested comments |
+| SQL Server | `@` | `[bracketed]` identifiers, nested comments, `DECLARE @name` local and table variables |
 | PostgreSQL | `@` | `$tag$` strings, `E'…'` strings, nested comments |
 | MySQL, MariaDB | `@` | `` `backtick` `` identifiers, `#` comments, backslash escapes. `--` starts a comment only before a space. |
 | Oracle | `:` and `@` | `q'[…]'` and `nq'[…]'` strings |
@@ -105,9 +105,15 @@ Write parameters with `@` on every dialect. The generated command uses the diale
 
 Every dialect also skips `'…'` strings, `"…"` identifiers, `--` comments and `/* … */` comments.
 
-Because every `@name` must be a method parameter, SQL that declares SQL Server local variables
-(`DECLARE @total int`) or reads MySQL user variables (`@rank`) reports `INQ123`. Run such SQL through
-`IInquiry`.
+On SQL Server, `DECLARE @name …` introduces local scalar and table variables (including comma-separated
+declarations such as `DECLARE @id int = SCHEMA_ID(@schema), @live bit = 0`) that are treated as
+batch-local identifiers across the SQL, matching references without regard to case, rather than
+method parameters. Expressions inside an initializer still bind any other `@name` tokens to method
+parameters. Declaring a local variable whose name matches a method parameter (ignoring case) reports
+`INQ123`.
+
+On other dialects, every `@name` must be a method parameter, so SQL that reads MySQL user variables
+(`@rank`) reports `INQ123`. Run such SQL through `IInquiry`.
 
 ### Parameter types and `DATETIME` columns
 
