@@ -21,7 +21,7 @@
     <PackageVersion Include="RepoDb.PostgreSql" Version="1.16.0" />
     <PackageVersion Include="RepoDb.Sqlite.Microsoft" Version="1.16.0" />
     <PackageVersion Include="RepoDb.SqlServer" Version="1.16.1" />
-    <PackageVersion Include="JsonSchema.Net" Version="9.7.0" />
+    <PackageVersion Include="JsonSchema.Net" Version="9.7.1" />
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="4.8.0" />
     <PackageVersion Include="Microsoft.Data.SqlClient" Version="8.0.0" />
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.15" />
@@ -69,7 +69,7 @@
     <PackageVersion Include="xunit.runner.visualstudio" Version="4.0.1" />
     <!-- Build-time tooling (applied via Directory.Build.props) -->
     <!-- Update this intentionally with the analyzer/toolchain policy. Do not put Version on PackageReference. -->
-    <PackageVersion Include="SonarAnalyzer.CSharp" Version="10.37.0.15768" />
+    <PackageVersion Include="SonarAnalyzer.CSharp" Version="10.38.0.16364" />
     <PackageVersion Include="Microsoft.CodeAnalysis.PublicApiAnalyzers" Version="5.6.0" />
     <PackageVersion Include="Microsoft.SourceLink.GitHub" Version="11.0.100" />
     <PackageVersion Include="MinVer" Version="8.0.0" />
