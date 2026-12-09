@@ -28,4 +28,11 @@ public sealed class HandwrittenQueryIntegrationTests
         await using var harness = await SqliteTestHarness.CreateAsync(Ddl, "Query", foreignKeys: false);
         await HandwrittenQueryScenarios.DeclaredDbTypeReturnsMatchingRowsAsync(harness.GetRequiredService<QueryItemStore>());
     }
+
+    [Fact]
+    public async Task CollectionParametersFilterInAndNotIn()
+    {
+        await using var harness = await SqliteTestHarness.CreateAsync(Ddl, "Query", foreignKeys: false);
+        await HandwrittenQueryScenarios.CollectionParametersFilterInAndNotInAsync(harness.GetRequiredService<QueryItemStore>());
+    }
 }

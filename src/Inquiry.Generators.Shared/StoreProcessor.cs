@@ -818,14 +818,76 @@ internal static class StoreProcessor
                 return $"parameter '{parameter.Name}' sets IsInputOutput or TvpTypeName, which apply only to [InquiryStoredProcedure].";
             }
 
+            if (parameter.IsCollection)
+            {
+                var elementType = parameter.ElementType!;
+                if (DbTypeMapper.TryGetDbTypeExpression(elementType, parameter.DeclaredIsUnicode) is null)
+                {
+                    return $"parameter '{parameter.Name}' has element type '{elementType.DisplayName}', which is not a scalar type Inquiry can bind. Use a collection of scalar values, or use IInquiry for dynamic SQL.";
+                }
+
+                if (FindInvalidDeclaredDbType(parameter, allowCollection: true) is { } collectionDbTypeError)
+                {
+                    return collectionDbTypeError;
+                }
+
+                if (FindInvalidCollectionFacets(parameter, elementType) is { } facetError)
+                {
+                    return facetError;
+                }
+
+                continue;
+            }
+
             if (parameter.DbTypeExpression is null)
             {
-                return $"parameter '{parameter.Name}' has type '{parameter.TypeDisplay}', which is not a scalar type Inquiry can bind. Collections and other complex types are not supported; use IInquiry for dynamic SQL.";
+                return $"parameter '{parameter.Name}' has type '{parameter.TypeDisplay}', which is not a scalar type Inquiry can bind. Complex types are not supported; use IInquiry for dynamic SQL.";
             }
 
             if (FindInvalidDeclaredDbType(parameter) is { } dbTypeError)
             {
                 return dbTypeError;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? FindInvalidCollectionFacets(ParameterData parameter, TypeData elementType)
+    {
+        if (parameter.DeclaredLength < 0)
+        {
+            return $"parameter '{parameter.Name}' has invalid Length {parameter.DeclaredLength}. Length must be non-negative.";
+        }
+
+        var typeClass = EntityProcessor.MapTypeClass(elementType);
+        if (typeClass == DbTypeClass.Decimal)
+        {
+            if (parameter.DeclaredPrecisionSpecified && parameter.DeclaredPrecision is < 1 or > 38)
+            {
+                return $"parameter '{parameter.Name}' has invalid Precision {parameter.DeclaredPrecision}. Decimal precision must be 1..38.";
+            }
+
+            if (!parameter.DeclaredPrecisionSpecified && parameter.DeclaredScaleSpecified)
+            {
+                return $"parameter '{parameter.Name}' sets Scale without Precision. Decimal Scale requires an explicit Precision.";
+            }
+
+            if (parameter.DeclaredPrecisionSpecified && (parameter.DeclaredScale < 0 || parameter.DeclaredScale > parameter.DeclaredPrecision))
+            {
+                return $"parameter '{parameter.Name}' has invalid Scale {parameter.DeclaredScale}. Decimal scale must be 0..{parameter.DeclaredPrecision}.";
+            }
+        }
+        else if (typeClass is DbTypeClass.DateTime or DbTypeClass.DateTimeOffset or DbTypeClass.TimeOnly)
+        {
+            if (parameter.DeclaredDbType is "DateTime" or "Date" && parameter.DeclaredScaleSpecified)
+            {
+                return $"parameter '{parameter.Name}' sets Scale with DbType.{parameter.DeclaredDbType}, which does not take a scale.";
+            }
+
+            if (parameter.DeclaredScaleSpecified && parameter.DeclaredScale is < 0 or > 7)
+            {
+                return $"parameter '{parameter.Name}' has invalid Scale {parameter.DeclaredScale}. Temporal scale must be 0..7.";
             }
         }
 
@@ -846,11 +908,24 @@ internal static class StoreProcessor
         return null;
     }
 
-    private static string? FindInvalidDeclaredDbType(ParameterData parameter)
-        => parameter.DeclaredDbType is { } declaredDbType &&
-           (parameter.ValueType is null || !DbTypeMapper.CanBindAs(parameter.ValueType, declaredDbType))
+    private static string? FindInvalidDeclaredDbType(ParameterData parameter, bool allowCollection = false)
+    {
+        if (parameter.DeclaredDbType is not { } declaredDbType)
+        {
+            return null;
+        }
+
+        if (allowCollection && parameter.IsCollection)
+        {
+            return parameter.ElementType is null || !DbTypeMapper.CanBindAs(parameter.ElementType, declaredDbType)
+                ? $"parameter '{parameter.Name}' has element type '{parameter.ElementType?.DisplayName ?? parameter.TypeDisplay}', which cannot bind as DbType.{declaredDbType}. Remove DbType, or set one that the element type converts to."
+                : null;
+        }
+
+        return parameter.ValueType is null || !DbTypeMapper.CanBindAs(parameter.ValueType, declaredDbType)
             ? $"parameter '{parameter.Name}' has type '{parameter.TypeDisplay}', which cannot bind as DbType.{declaredDbType}. Remove DbType, or set one that the parameter type converts to."
             : null;
+    }
 
     private static StoreOperation InferMutationMode(
         IMethodSymbol method,
@@ -1066,11 +1141,15 @@ internal static class StoreProcessor
             static a => a.AttributeClass?.Name == "InquiryParameterAttribute"
                 && a.AttributeClass.ContainingNamespace?.ToDisplayString() == KnownSymbols.StoreAttributeNamespace);
 
+        var isUnicodeSpecified = paramAttr?.NamedArguments.Any(static a => a.Key == "IsUnicode") == true;
         var isUnicode = paramAttr is null
             || GeneratorHelpers.GetNamedBool(paramAttr, "IsUnicode", defaultValue: true);
         var declaredDbType = paramAttr is not null && GeneratorHelpers.GetNamedInt(paramAttr, "DbType") is { } dbTypeValue
             ? ((System.Data.DbType)dbTypeValue).ToString()
             : null;
+        var declaredLength = paramAttr is not null ? GeneratorHelpers.GetNamedInt(paramAttr, "Length") : null;
+        var declaredPrecision = paramAttr is not null ? GeneratorHelpers.GetNamedInt(paramAttr, "Precision") : null;
+        var declaredScale = paramAttr is not null ? GeneratorHelpers.GetNamedInt(paramAttr, "Scale") : null;
 
         var typeData = TypeData.Create(parameter.Type, parameter.NullableAnnotation);
         var dbType = DbTypeMapper.TryGetDbTypeExpression(typeData, isUnicode);
@@ -1093,15 +1172,20 @@ internal static class StoreProcessor
             IsStringType = typeData.SpecialType == SpecialType.System_String,
             IsDecimalType = typeData.SpecialType == SpecialType.System_Decimal,
             IsBinaryType = typeData.IsByteArray,
-            DeclaredLength = (paramAttr is not null ? GeneratorHelpers.GetNamedInt(paramAttr, "Length") : null) ?? 0,
+            DeclaredLength = declaredLength ?? 0,
+            DeclaredLengthSpecified = declaredLength.HasValue,
             DeclaredIsUnicode = isUnicode,
+            DeclaredIsUnicodeSpecified = isUnicodeSpecified,
             DeclaredDbType = declaredDbType,
-            DeclaredPrecision = (paramAttr is not null ? GeneratorHelpers.GetNamedInt(paramAttr, "Precision") : null) ?? 0,
+            DeclaredPrecision = declaredPrecision ?? 0,
+            DeclaredPrecisionSpecified = declaredPrecision.HasValue,
             IsInputOutput = paramAttr is not null && GeneratorHelpers.GetNamedBool(paramAttr, "IsInputOutput"),
-            DeclaredScale = (paramAttr is not null ? GeneratorHelpers.GetNamedInt(paramAttr, "Scale") : null) ?? 0,
+            DeclaredScale = declaredScale ?? 0,
+            DeclaredScaleSpecified = declaredScale.HasValue,
             ProcedureValueExpression = BuildProcedureValueExpression(GeneratorHelpers.EscapeIdentifier(parameter.Name), typeData),
             TvpTypeName = paramAttr is not null ? GeneratorHelpers.GetNamedString(paramAttr, "TvpTypeName") : null,
             ElementDbTypeClass = elementTypeData is not null ? MapElementDbTypeClass(elementTypeData) : null,
+            ElementType = elementTypeData,
             ValueType = typeData,
         };
     }
@@ -2114,8 +2198,19 @@ internal static class StoreProcessor
 
         var collectionResolutions = ImmutableArray.CreateBuilder<CollectionParameterResolution>();
         var collectionErrors = new Dictionary<StoreMethodData, string>();
+        var queryPlans = new Dictionary<StoreMethodData, ResolvedQueryPlan>();
         foreach (var item in valid)
         {
+            if (item.Method.Operation == StoreOperation.Query)
+            {
+                if (BuildQueryPlan(item.Method) is { } queryPlan)
+                {
+                    queryPlans[item.Method] = queryPlan;
+                }
+
+                continue;
+            }
+
             if (item.PredicatePlan is null)
             {
                 continue;
@@ -2129,6 +2224,106 @@ internal static class StoreProcessor
                 }
 
                 binding.CollectionResolution = ResolveCollection(item.Method, binding.Column, binding.ElementIsNullable, binding.UsesJsonCollection);
+            }
+        }
+
+        ResolvedQueryPlan? BuildQueryPlan(StoreMethodData method)
+        {
+            var paramCount = method.Parameters.Count - 1;
+            var hasCollection = false;
+            for (var pi = 0; pi < paramCount; pi++)
+            {
+                if (method.Parameters[pi].IsCollection)
+                {
+                    hasCollection = true;
+                    break;
+                }
+            }
+
+            if (!hasCollection)
+            {
+                return null;
+            }
+
+            var sql = method.QuerySql!;
+            var tokens = HandwrittenSql.FindBindTokens(sql, sqlBuilder.HandwrittenSqlSyntax);
+            var inListTokens = HandwrittenSql.FindInListTokens(sql, sqlBuilder.HandwrittenSqlSyntax);
+            var bindingsByIndex = new Dictionary<int, QueryCollectionBinding>();
+            var bindingsByName = new Dictionary<string, QueryCollectionBinding>(StringComparer.Ordinal);
+            var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (var pi = 0; pi < paramCount; pi++)
+            {
+                usedNames.Add(method.Parameters[pi].Name);
+            }
+
+            var usesJson = sqlBuilder.UsesJsonInList(0);
+            var maxLength = sqlBuilder.ScalarInListMaxLength;
+            for (var pi = 0; pi < paramCount; pi++)
+            {
+                var p = method.Parameters[pi];
+                if (!p.IsCollection)
+                {
+                    continue;
+                }
+
+                var column = BuildQueryCollectionColumn(p);
+                var resolution = ResolveCollection(method, column, p.ElementIsNullable, usesJson);
+                var sqlParameterName = sqlBuilder.ParameterName(p.Name);
+                var subquerySql = sqlBuilder.RenderInSubquery(column, sqlParameterName, usesJson);
+                var binding = new QueryCollectionBinding(pi, p.Name, sqlParameterName, column, p.ElementIsNullable, usesJson, subquerySql)
+                {
+                    CollectionResolution = resolution,
+                };
+
+                var collectionFragment = "(" + subquerySql + ")";
+                if (maxLength > 0
+                    && sqlBuilder.CanBindInListAsScalars(column)
+                    && sql.IndexOf(collectionFragment, StringComparison.Ordinal) < 0)
+                {
+                    var sqlNames = new string[maxLength];
+                    var runtimeNames = new string[maxLength];
+                    for (var k = 0; k < maxLength; k++)
+                    {
+                        var logical = AllocateQueryElementName(p.Name + "_in" + k.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                        sqlNames[k] = sqlBuilder.ParameterName(logical);
+                        runtimeNames[k] = sqlBuilder.RuntimeParameterNameFromSql(sqlNames[k]);
+                    }
+
+                    var buckets = new List<string>();
+                    for (var bucket = 1; bucket <= maxLength; bucket <<= 1)
+                    {
+                        buckets.Add("(" + string.Join(", ", sqlNames.Take(bucket)) + ")");
+                    }
+
+                    binding.ScalarList = new ScalarInListPlan(collectionFragment, runtimeNames, buckets);
+                }
+
+                bindingsByIndex[pi] = binding;
+                bindingsByName[p.Name] = binding;
+            }
+
+            var rewrittenSql = HandwrittenSql.Rewrite(
+                sql,
+                tokens,
+                inListTokens,
+                name => bindingsByName.ContainsKey(name),
+                name => bindingsByName.TryGetValue(name, out var collectionBinding)
+                    ? collectionBinding.SubquerySql
+                    : sqlBuilder.ParameterName(name));
+            return new ResolvedQueryPlan(rewrittenSql, bindingsByIndex);
+
+            string AllocateQueryElementName(string candidate)
+            {
+                var name = candidate;
+                var suffix = 2;
+                while (usedNames.Contains(name) || sql.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    name = candidate + suffix.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    suffix++;
+                }
+
+                usedNames.Add(name);
+                return name;
             }
         }
 
@@ -2668,8 +2863,15 @@ internal static class StoreProcessor
         {
             if (method.Operation == StoreOperation.Query)
             {
-                var tokens = HandwrittenSql.FindBindTokens(method.QuerySql!, sqlBuilder.HandwrittenSqlSyntax);
-                AppendSql("_sqlQuery_" + method.MemberName, HandwrittenSql.Rewrite(method.QuerySql!, tokens, sqlBuilder.ParameterName));
+                if (queryPlans.TryGetValue(method, out var queryPlan))
+                {
+                    AppendSql("_sqlQuery_" + method.MemberName, queryPlan.RewrittenSql);
+                }
+                else
+                {
+                    var tokens = HandwrittenSql.FindBindTokens(method.QuerySql!, sqlBuilder.HandwrittenSqlSyntax);
+                    AppendSql("_sqlQuery_" + method.MemberName, HandwrittenSql.Rewrite(method.QuerySql!, tokens, sqlBuilder.ParameterName));
+                }
 
                 // The body names the const through the store type, so a method parameter with the
                 // same name cannot replace the SQL.
@@ -3104,6 +3306,10 @@ internal static class StoreProcessor
             }
 
             StoreOperationEmitter.AppendScalarInListFields(source, method, predicatePlan);
+            if (queryPlans.TryGetValue(method, out var queryPlanForFields))
+            {
+                StoreOperationEmitter.AppendQueryScalarInListFields(source, method, queryPlanForFields);
+            }
 
             if (method.ProcedureReturn == ProcedureReturnKind.TaskOfMultipleResultSets)
             {
@@ -3179,7 +3385,8 @@ internal static class StoreProcessor
                 documentedMethods[method] = documentedMethod;
                 StoreOperationEmitter.Emit(source, documentedMethod, fieldColumns, predicatePlan, selectPlan, WithLoadedRelations(entity, method), relationChildEntities, relationJunctionEntities,
                     sqlBuilder, baseSelectField, resultTypeOverride: valueBox, structMatOverride: subsetMaterializer, entities: entities, storeName: store.Name,
-                    procedureTvpBindings: sprocTvpResolutions.TryGetValue(method, out var tvpBindings2) ? tvpBindings2 : null);
+                    procedureTvpBindings: sprocTvpResolutions.TryGetValue(method, out var tvpBindings2) ? tvpBindings2 : null,
+                    queryPlan: queryPlans.TryGetValue(method, out var resolvedQueryPlan) ? resolvedQueryPlan : null);
             }
         }
 
@@ -3548,7 +3755,68 @@ internal static class StoreProcessor
             Report($"the SQL uses {string.Join(" and ", caseCollision.Select(static name => "'" + name + "'"))}, which differ only in case. Providers match parameter names without case, so rename one.");
         }
 
+        var collectionNames = new HashSet<string>(
+            method.Parameters.AsImmutableArray()
+                .Where(static parameter => parameter.IsCollection)
+                .Select(static parameter => parameter.Name),
+            StringComparer.Ordinal);
+        if (collectionNames.Count > 0)
+        {
+            var inListTokens = HandwrittenSql.FindInListTokens(sql, sqlBuilder.HandwrittenSqlSyntax);
+            foreach (var name in tokens
+                .Where(token => collectionNames.Contains(token.Name) && !inListTokens.ContainsKey(token.Start))
+                .Select(static token => token.Name)
+                .Distinct(StringComparer.Ordinal))
+            {
+                Report($"collection parameter '{name}' must appear as the sole argument of IN (@{name}) or NOT IN (@{name}).");
+            }
+        }
+
         return valid;
+    }
+
+    private static ColumnData BuildQueryCollectionColumn(ParameterData parameter)
+    {
+        var elementType = parameter.ElementType!;
+        var isUnicode = parameter.DeclaredDbType is { } declared
+            ? !declared.StartsWith("Ansi", StringComparison.Ordinal)
+            : parameter.DeclaredIsUnicode;
+        var typeClass = EntityProcessor.MapTypeClass(elementType);
+        string? sqlType = null;
+        if (typeClass == DbTypeClass.DateTime)
+        {
+            if (parameter.DeclaredDbType == "DateTime")
+            {
+                sqlType = "DATETIME";
+            }
+            else if (parameter.DeclaredDbType == "Date")
+            {
+                typeClass = DbTypeClass.DateOnly;
+            }
+        }
+
+        var providerClrTypeName = elementType.IsEnum
+            ? EntityProcessor.SpecialTypeDisplayName(elementType.EnumUnderlyingSpecialType)
+            : elementType.NonNullableDisplayName;
+
+        return new ColumnData
+        {
+            PropertyName = parameter.Name,
+            ColumnName = parameter.Name,
+            Type = elementType,
+            TypeClass = typeClass,
+            ProviderClrTypeName = providerClrTypeName,
+            IsNullable = parameter.ElementIsNullable,
+            SqlType = sqlType,
+            Length = parameter.DeclaredLength,
+            IsLengthSpecified = parameter.DeclaredLengthSpecified && typeClass is DbTypeClass.String or DbTypeClass.ByteArray,
+            Precision = parameter.DeclaredPrecision,
+            IsPrecisionSpecified = parameter.DeclaredPrecisionSpecified && typeClass == DbTypeClass.Decimal,
+            Scale = parameter.DeclaredScale,
+            IsScaleSpecified = parameter.DeclaredScaleSpecified && sqlType is null && typeClass is DbTypeClass.Decimal or DbTypeClass.DateTime or DbTypeClass.DateTimeOffset or DbTypeClass.TimeOnly,
+            IsUnicode = isUnicode,
+            IsUnicodeSpecified = parameter.DeclaredIsUnicodeSpecified && typeClass == DbTypeClass.String,
+        };
     }
 
     private static bool IsMutatingOperation(StoreOperation operation)

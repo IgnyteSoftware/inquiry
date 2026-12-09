@@ -117,8 +117,14 @@ internal sealed class SqliteSqlBuilder : SqlBuilder
 
     // json_each yields text for a JSON string. A BLOB column needs the bytes, which the list carries as hex.
     protected override string RenderIn(string quotedColumn, string parameterName, DbTypeClass elementType)
-        => quotedColumn + " IN (SELECT " + (elementType == DbTypeClass.ByteArray ? "unhex(value)" : "value")
-            + " FROM json_each(" + parameterName + "))";
+        => quotedColumn + " IN (" + RenderJsonEachSubquery(parameterName, elementType) + ")";
+
+    internal override string RenderInSubquery(IColumn column, string sqlParameterName, bool usesJson)
+        => RenderJsonEachSubquery(sqlParameterName, column.TypeClass);
+
+    private static string RenderJsonEachSubquery(string parameterName, DbTypeClass elementType)
+        => "SELECT " + (elementType == DbTypeClass.ByteArray ? "unhex(value)" : "value")
+            + " FROM json_each(" + parameterName + ")";
 
     // The IN list compares against the text or number that Microsoft.Data.Sqlite stored for a scalar
     // parameter, with no conversion. Each element must therefore take the exact stored form. The JSON

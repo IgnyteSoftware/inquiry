@@ -1499,6 +1499,13 @@ public abstract class SqlBuilder
         => RenderIn(column, ParameterName(predicate.ParameterName!), predicate.Column.TypeClass);
 
     /// <summary>
+    /// Renders the subquery placed inside <c>IN (…)</c> for a handwritten <c>[InquiryQuery]</c>
+    /// collection parameter (e.g. <c>SELECT value FROM json_each(@ids)</c>).
+    /// </summary>
+    internal virtual string RenderInSubquery(IColumn column, string sqlParameterName, bool usesJson)
+        => sqlParameterName;
+
+    /// <summary>
     /// The assembly-wide <c>InListBinding</c> value, as its underlying int, that the store's assembly
     /// selects. The generator sets it once per store emission.
     /// </summary>
