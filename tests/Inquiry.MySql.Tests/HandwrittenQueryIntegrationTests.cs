@@ -7,7 +7,7 @@ namespace Inquiry.MySql.Tests;
 [Collection(MySqlCollection.Name)]
 public sealed class HandwrittenQueryIntegrationTests
 {
-    private const string Ddl = "CREATE TABLE `query_item` (`id` INT PRIMARY KEY, `name` VARCHAR(50) NOT NULL, `score` INT NOT NULL)";
+    private const string Ddl = "CREATE TABLE `query_item` (`id` INT PRIMARY KEY, `name` VARCHAR(50) NOT NULL, `score` INT NOT NULL, `recorded_at` DATETIME(6) NOT NULL)";
 
     private readonly MySqlContainerFixture _fixture;
     public HandwrittenQueryIntegrationTests(MySqlContainerFixture fixture) => _fixture = fixture;
@@ -26,5 +26,13 @@ public sealed class HandwrittenQueryIntegrationTests
         Skip.IfNot(_fixture.IsAvailable, _fixture.SkipReason);
         await using var harness = await MySqlTestHarness.CreateFromDdlAsync(_fixture.AdminConnectionString, Ddl, "query");
         await HandwrittenQueryScenarios.CallsJoinTheActiveTransactionAsync(harness.GetRequiredService<IInquiry>(), harness.GetRequiredService<QueryItemStore>());
+    }
+
+    [SkippableFact]
+    public async Task DeclaredDbTypeReturnsMatchingRows()
+    {
+        Skip.IfNot(_fixture.IsAvailable, _fixture.SkipReason);
+        await using var harness = await MySqlTestHarness.CreateFromDdlAsync(_fixture.AdminConnectionString, Ddl, "query");
+        await HandwrittenQueryScenarios.DeclaredDbTypeReturnsMatchingRowsAsync(harness.GetRequiredService<QueryItemStore>());
     }
 }

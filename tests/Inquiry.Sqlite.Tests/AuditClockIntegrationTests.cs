@@ -1,6 +1,7 @@
 using Inquiry.Entities;
 using Inquiry.Sqlite.Tests.Fixtures;
 using Inquiry.Stores;
+using Inquiry.Tests.AuditClock;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Inquiry.Sqlite.Tests;
@@ -57,6 +58,9 @@ public sealed class AuditClockIntegrationTests
 {
     private const string Ddl =
         "CREATE TABLE ClockNote (Id INTEGER PRIMARY KEY, Title TEXT NOT NULL, CreatedAt TEXT NOT NULL, ModifiedAt TEXT NOT NULL);";
+
+    private const string OffsetDdl =
+        "CREATE TABLE \"OffsetClockNote\" (\"Id\" INTEGER PRIMARY KEY, \"Title\" TEXT NOT NULL, \"CreatedAt\" TEXT NOT NULL, \"ModifiedAt\" TEXT NOT NULL);";
 
     private sealed class SteppingClock : TimeProvider
     {
@@ -123,5 +127,16 @@ public sealed class AuditClockIntegrationTests
         var renamed = (await store.ByIdAsync(1))!;
         Assert.Equal(clock.Last, renamed.ModifiedAt);
         Assert.Equal(created, renamed.CreatedAt);
+    }
+
+    [Fact]
+    public async Task EveryGeneratedDateTimeOffsetStampUsesTheRegisteredClockOncePerOperation()
+    {
+        var clock = new AuditSteppingClock();
+        await using var harness = await SqliteTestHarness.CreateAsync(
+            OffsetDdl, "AuditClockOffset", configureServices: services => services.AddSingleton<TimeProvider>(clock));
+
+        await AuditClockScenarios.EveryGeneratedDateTimeOffsetStampUsesTheRegisteredClockOncePerOperationAsync(
+            harness.GetRequiredService<OffsetClockNoteStore>(), clock);
     }
 }

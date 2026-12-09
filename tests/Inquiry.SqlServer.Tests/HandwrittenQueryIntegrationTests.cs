@@ -41,7 +41,7 @@ public partial class QueryCheckInStore : InquiryStore<QueryCheckIn>
 [Collection(SqlServerCollection.Name)]
 public sealed class HandwrittenQueryIntegrationTests
 {
-    private const string Ddl = "CREATE TABLE query_item (id INT PRIMARY KEY, name NVARCHAR(50) NOT NULL, score INT NOT NULL)";
+    private const string Ddl = "CREATE TABLE query_item (id INT PRIMARY KEY, name NVARCHAR(50) NOT NULL, score INT NOT NULL, recorded_at DATETIME2 NOT NULL)";
 
     private readonly SqlServerContainerFixture _fixture;
     public HandwrittenQueryIntegrationTests(SqlServerContainerFixture fixture) => _fixture = fixture;
@@ -60,6 +60,14 @@ public sealed class HandwrittenQueryIntegrationTests
         Skip.IfNot(_fixture.IsAvailable, _fixture.SkipReason);
         await using var harness = await SqlServerTestHarness.CreateFromDdlAsync(_fixture.AdminConnectionString, Ddl, "query");
         await HandwrittenQueryScenarios.CallsJoinTheActiveTransactionAsync(harness.GetRequiredService<IInquiry>(), harness.GetRequiredService<QueryItemStore>());
+    }
+
+    [SkippableFact]
+    public async Task DeclaredDbTypeReturnsMatchingRows()
+    {
+        Skip.IfNot(_fixture.IsAvailable, _fixture.SkipReason);
+        await using var harness = await SqlServerTestHarness.CreateFromDdlAsync(_fixture.AdminConnectionString, Ddl, "query");
+        await HandwrittenQueryScenarios.DeclaredDbTypeReturnsMatchingRowsAsync(harness.GetRequiredService<QueryItemStore>());
     }
 
     // #637: a DATETIME column holds .003 as 1/300 s, so a datetime2 parameter of .003 does not equal it.
