@@ -57,7 +57,7 @@ New warnings fail builds that treat warnings as errors:
   that generates DDL. Add a `DefaultExpression`, or set `GenerateDdl = false`.
 - `INQ120`, added in `1.0.0-rc.2`: constant handwritten SQL returns no column, or two columns, for a
   property of its result type. See the name-mapping change below.
-- `INQ124`: a relation joins an enum key column that has a value converter to its underlying type to a
+- `INQ124`: a relation joins an enum key column that has a value converter to a numeric type to a
   column that stores the same enum with no converter. The relation misses related rows if the converter
   changes the stored numbers. Put the same converter on both columns. If the
   converter keeps the enum's numbers, suppress the warning.

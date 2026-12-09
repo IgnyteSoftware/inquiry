@@ -1555,7 +1555,7 @@ Smallest correction: Make each SQL name match a parameter, here `@memberKey`, an
 
 Relationship key has an enum value converter on one side only. Default: warning, enabled.
 
-Trigger: A relation joins two key columns of the same enum type. One column has a value converter whose provider type is the enum's underlying type, such as `IInquiryValueConverter<Grade, int>`. The other column has no converter and is not `[InquiryEnumAsString]`, so it stores the enum's own numbers. If the converter stores other numbers for some members, the join misses the related rows of those members. The generator cannot see what the converter stores, so this is a warning and the relation is still generated. It applies to ordinary relations and to single and composite many-to-many keys.
+Trigger: A relation joins two key columns of the same enum type. One column has a value converter whose provider type is numeric, such as `IInquiryValueConverter<Grade, int>` or `IInquiryValueConverter<Grade, byte>`. The other column has no converter and is not `[InquiryEnumAsString]`, so it stores the enum's own numbers. If the converter stores other numbers for some members, the join misses the related rows of those members. The generator cannot see what the converter stores, so this is a warning and the relation is still generated. It applies to ordinary relations and to single and composite many-to-many keys.
 
 Failing shape: A `Grade` key with `Converter = typeof(GradeCodes)`, where `GradeCodes` stores `Grade.Low` as `10`, referenced by a plain `Grade` foreign key.
 

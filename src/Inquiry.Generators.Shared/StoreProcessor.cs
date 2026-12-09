@@ -5476,13 +5476,13 @@ internal static class StoreProcessor
             .FirstOrDefault(pair => !KeyStorageMatches(pair.ForeignKey, pair.Key, sqlBuilder));
 
     /// <summary>
-    /// Returns the first foreign-key/key pair where one column converts an enum to its underlying type
+    /// Returns the first foreign-key/key pair where one column converts an enum to a numeric type
     /// and the other stores the same enum with no converter, or <see langword="null"/>.
     /// </summary>
     /// <remarks>
     /// The converter's signature does not show if it changes the stored numbers. If it does, the join
-    /// misses rows. If it only validates the value, the join works. So this is a warning (INQ124),
-    /// and the relation is still generated.
+    /// misses rows. If it only validates or narrows the value without changing the numbers, the join
+    /// works. So this is a warning (INQ124), and the relation is still generated.
     /// </remarks>
     internal static RelationKeyPair? FindOneSidedEnumConverter(
         EntityData entity, RelationData relation, EntityData child, EntityData? junction)
@@ -5493,7 +5493,7 @@ internal static class StoreProcessor
             return converted.Converter is { } converter && plain.Converter is null &&
                 plain.Type.IsEnum && !plain.EnumAsString &&
                 string.Equals(plain.Type.NonNullableDisplayName, converted.Type.NonNullableDisplayName, StringComparison.Ordinal) &&
-                converter.ProviderSpecialType == plain.Type.EnumUnderlyingSpecialType;
+                IsNumericSpecialType(converter.ProviderSpecialType);
         });
 
     private static IEnumerable<RelationKeyPair> RelationKeyPairs(
@@ -5559,11 +5559,14 @@ internal static class StoreProcessor
 
         // Enum names stored as text never equal a stored number. Against plain text they can match.
         var other = foreignKey.EnumAsString ? key : foreignKey;
-        return !(other.Type.IsEnum || other.Type.SpecialType is
+        return !(other.Type.IsEnum || IsNumericSpecialType(other.Type.SpecialType));
+    }
+
+    private static bool IsNumericSpecialType(SpecialType specialType)
+        => specialType is
             SpecialType.System_SByte or SpecialType.System_Byte or SpecialType.System_Int16 or SpecialType.System_UInt16
             or SpecialType.System_Int32 or SpecialType.System_UInt32 or SpecialType.System_Int64 or SpecialType.System_UInt64
-            or SpecialType.System_Decimal or SpecialType.System_Single or SpecialType.System_Double);
-    }
+            or SpecialType.System_Decimal or SpecialType.System_Single or SpecialType.System_Double;
 
     /// <summary>
     /// Describes the first junction foreign key whose declared <c>[InquiryForeignKey]</c> target

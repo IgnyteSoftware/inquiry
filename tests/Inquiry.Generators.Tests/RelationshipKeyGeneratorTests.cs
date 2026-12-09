@@ -672,7 +672,77 @@ public sealed partial class InquiryGeneratorTests
     }
 
     [Theory]
+    [InlineData("byte", "int")]
+    [InlineData("short", "int")]
+    [InlineData("long", "int")]
+    [InlineData("int", "byte")]
+    public void EnumConverterToAnotherNumericWidthOnOneSideWarnsINQ124AndKeepsTheLoader(string providerType, string enumUnderlyingType)
+    {
+        // A converter that stores an enum as a narrower or wider number can still change the enum's
+        // stored numbers, so joining it to the same enum with no converter misses related rows just as
+        // a same-width converter does.
+        var source = $$"""
+            using System.Collections.Generic;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Inquiry.Entities;
+            using Inquiry.Stores;
+
+            namespace Demo;
+
+            public enum Grade : {{enumUnderlyingType}} { Low = 1, High = 2 }
+
+            public sealed class GradeWidthCodes : IInquiryValueConverter<Grade, {{providerType}}>
+            {
+                public {{providerType}} ToProvider(Grade model) => model == Grade.Low ? ({{providerType}})10 : ({{providerType}})20;
+                public Grade FromProvider({{providerType}} provider) => provider == 10 ? Grade.Low : Grade.High;
+            }
+
+            [InquiryTable("Posts")]
+            public sealed class Post
+            {
+                [InquiryKey] public long Id { get; set; }
+
+                [InquiryManyToMany(typeof(PostGrade), nameof(PostGrade.PostId), nameof(PostGrade.Grade))]
+                public List<GradeRow> Grades { get; set; } = new();
+            }
+
+            [InquiryTable("Grades")]
+            public sealed class GradeRow
+            {
+                [InquiryKey] public Grade Code { get; set; }
+            }
+
+            [InquiryTable("PostGrade")]
+            public sealed class PostGrade
+            {
+                [InquiryKey] public long PostId { get; set; }
+                [InquiryKey(Converter = typeof(GradeWidthCodes))] public Grade Grade { get; set; }
+            }
+
+            public partial class PostStore : InquiryStore<Post>
+            {
+                [InquirySelectAllEager]
+                public partial IAsyncEnumerable<Post> AllWithGradesAsync(CancellationToken cancellationToken = default);
+            }
+            """;
+
+        var result = RunGenerator(source);
+
+        var warning = Assert.Single(result.RunResult.Diagnostics, static d => d.Id == "INQ124");
+        Assert.Equal(DiagnosticSeverity.Warning, warning.Severity);
+        Assert.Contains(
+            "joins 'PostGrade.Grade' (converter Demo.GradeWidthCodes) to 'GradeRow.Code', which stores the same enum with no converter",
+            warning.GetMessage(CultureInfo.CurrentCulture),
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(result.RunResult.Diagnostics, static d => d.Id == "INQ104");
+        Assert.Empty(CompileErrors(result));
+        Assert.Contains("_sql_Grades_All", StoreText(result, "PostStore"));
+    }
+
+    [Theory]
     [InlineData("[InquiryKey] public int Grade { get; set; }")]
+    [InlineData("[InquiryKey] public byte Grade { get; set; }")]
     [InlineData("[InquiryKey(Length = 16), InquiryEnumAsString] public Grade Grade { get; set; }")]
     public void EnumKeyConvertedToNumbersReferencedByAnotherStorageReportsNoINQ124(string junctionForeignKey)
     {
