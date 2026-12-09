@@ -383,10 +383,23 @@ public abstract class InquiryGeneratorBase : IIncrementalGenerator
 
     private void ReportRotatingTokens(SourceProductionContext context, EntityData entity, bool emit)
     {
-        if (emit && entity.IsMapped)
+        if (emit && entity.IsMapped && HasNonGuidRotatingToken(entity))
         {
             SchemaEmitter.ReportRotatingTokenStorageDiagnostics(context, new[] { entity }, CreateSqlBuilder());
         }
+    }
+
+    private static bool HasNonGuidRotatingToken(EntityData entity)
+    {
+        foreach (var column in entity.Columns)
+        {
+            if (column.RotateConcurrencyToken && !column.Type.IsGuid)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private void EmitSchema(
@@ -740,29 +753,36 @@ public abstract class InquiryGeneratorBase : IIncrementalGenerator
         {
             EmitUnsupportedOperationStubs = ShouldEmitUnsupportedOperationStubs(compilation, cancellationToken),
         };
+        string? collisionKey = null;
         foreach (var attribute in compilation.Assembly.GetAttributes())
         {
-            if (attribute.AttributeClass?.ToDisplayString() == "Inquiry.SqlServer.SqlServerInListBindingAttribute"
+            var attrClass = attribute.AttributeClass;
+            if (attrClass is null)
+            {
+                continue;
+            }
+
+            if (attrClass.Name == "SqlServerInListBindingAttribute"
+                && GeneratorHelpers.IsNamespace(attrClass.ContainingNamespace, "Inquiry", "SqlServer")
                 && attribute.ConstructorArguments.Length == 1
                 && attribute.ConstructorArguments[0].Value is int inListBinding)
             {
                 ownership = ownership with { DefaultInListBinding = inListBinding };
             }
-        }
-
-        foreach (var attribute in compilation.Assembly.GetAttributes())
-        {
-            if (attribute.AttributeClass?.ToDisplayString() != "System.Reflection.AssemblyMetadataAttribute"
-                || attribute.ConstructorArguments.Length == 0
-                || attribute.ConstructorArguments[0].Value is not string key
-                || !key.StartsWith("Inquiry.SchemaManifest.", System.StringComparison.Ordinal))
+            else if (collisionKey is null
+                && attrClass.Name == "AssemblyMetadataAttribute"
+                && GeneratorHelpers.IsNamespace(attrClass.ContainingNamespace, "System", "Reflection")
+                && attribute.ConstructorArguments.Length > 0
+                && attribute.ConstructorArguments[0].Value is string key
+                && key.StartsWith("Inquiry.SchemaManifest.", System.StringComparison.Ordinal))
             {
-                continue;
+                collisionKey = key;
             }
-
-            return ownership with { ManifestMetadataCollisionKey = key };
         }
-        return ownership;
+
+        return collisionKey is not null
+            ? ownership with { ManifestMetadataCollisionKey = collisionKey }
+            : ownership;
     }
 
     private static bool ShouldEmitUnsupportedOperationStubs(
@@ -809,27 +829,22 @@ public abstract class InquiryGeneratorBase : IIncrementalGenerator
 
     private DialectOwnership ResolveDialectOwnership(Compilation compilation)
     {
-        var referencedNames = compilation.SourceModule.ReferencedAssemblySymbols
-            .SelectMany(ReadDialectName)
-            .Where(static name => !string.IsNullOrWhiteSpace(name))
-            .Distinct(System.StringComparer.Ordinal)
-            .ToArray();
-
-        var ownNames = ReadDialectName(compilation.Assembly)
-            .Distinct(System.StringComparer.Ordinal)
-            .ToArray();
+        // Check the compiling assembly first. When it declares our dialect directly, we avoid
+        // scanning attributes across every referenced assembly on every incremental edit.
+        var ownNames = CollectDialectNames(compilation.Assembly, includeWhitespace: true);
         if (ownNames.Length > 1)
         {
             return ArbitrateAmbiguous(ownNames);
         }
 
+        if (ownNames.Length == 1 && ownNames[0] == Dialect)
+        {
+            return new DialectOwnership(DialectOwnershipKind.Owned);
+        }
+
+        var referencedNames = CollectReferencedDialectNames(compilation);
         if (ownNames.Length == 1)
         {
-            if (ownNames[0] == Dialect)
-            {
-                return new DialectOwnership(DialectOwnershipKind.Owned);
-            }
-
             return referencedNames.Contains(ownNames[0], System.StringComparer.Ordinal)
                 ? new DialectOwnership(DialectOwnershipKind.NotMine)
                 : ArbitrateUnknown(ownNames[0], referencedNames);
@@ -839,6 +854,7 @@ public abstract class InquiryGeneratorBase : IIncrementalGenerator
         {
             return ArbitrateAmbiguous(referencedNames);
         }
+
         if (referencedNames.Length == 1)
         {
             return referencedNames[0] == Dialect
@@ -849,6 +865,118 @@ public abstract class InquiryGeneratorBase : IIncrementalGenerator
         // No [InquiryDialect] attribute anywhere. The user dropped this provider's analyzer into the
         // build (otherwise we wouldn't be running), so treat that as an implicit opt-in.
         return new DialectOwnership(DialectOwnershipKind.Owned);
+    }
+
+    private static string[] CollectDialectNames(IAssemblySymbol assembly, bool includeWhitespace)
+    {
+        string? first = null;
+        HashSet<string>? set = null;
+        foreach (var attribute in assembly.GetAttributes())
+        {
+            var attrClass = attribute.AttributeClass;
+            if (attrClass is null
+                || attrClass.Name != "InquiryDialectAttribute"
+                || !GeneratorHelpers.IsNamespace(attrClass.ContainingNamespace, "Inquiry")
+                || attribute.ConstructorArguments.Length == 0)
+            {
+                continue;
+            }
+
+            var name = attribute.ConstructorArguments[0].Value as string ?? string.Empty;
+            if (!includeWhitespace && string.IsNullOrWhiteSpace(name))
+            {
+                continue;
+            }
+
+            if (first is null)
+            {
+                first = name;
+            }
+            else if (set is null)
+            {
+                if (!string.Equals(first, name, System.StringComparison.Ordinal))
+                {
+                    set = new HashSet<string>(System.StringComparer.Ordinal) { first, name };
+                }
+            }
+            else
+            {
+                set.Add(name);
+            }
+        }
+
+        if (first is null)
+        {
+            return Array.Empty<string>();
+        }
+
+        if (set is null)
+        {
+            return new[] { first };
+        }
+
+        var result = new string[set.Count];
+        set.CopyTo(result);
+        return result;
+    }
+
+    private static string[] CollectReferencedDialectNames(Compilation compilation)
+    {
+        var dialectAttr = compilation.GetTypeByMetadataName(DialectAttributeFullName);
+        if (dialectAttr is null)
+        {
+            return Array.Empty<string>();
+        }
+
+        string? first = null;
+        HashSet<string>? set = null;
+        foreach (var assembly in compilation.SourceModule.ReferencedAssemblySymbols)
+        {
+            foreach (var attribute in assembly.GetAttributes())
+            {
+                if (!SymbolEqualityComparer.Default.Equals(attribute.AttributeClass, dialectAttr)
+                    || attribute.ConstructorArguments.Length == 0)
+                {
+                    continue;
+                }
+
+                var name = attribute.ConstructorArguments[0].Value as string;
+                if (string.IsNullOrWhiteSpace(name))
+                {
+                    continue;
+                }
+
+                if (first is null)
+                {
+                    first = name!;
+                }
+                else if (set is null)
+                {
+                    if (!string.Equals(first, name, System.StringComparison.Ordinal))
+                    {
+                        set = new HashSet<string>(System.StringComparer.Ordinal) { first, name! };
+                    }
+                }
+                else
+                {
+                    set.Add(name!);
+                }
+            }
+        }
+
+        if (first is null)
+        {
+            return Array.Empty<string>();
+        }
+
+        if (set is null)
+        {
+            return new[] { first };
+        }
+
+        var result = new string[set.Count];
+        set.CopyTo(result);
+        return result;
     }
 
     private DialectOwnership ArbitrateAmbiguous(string[] dialects)
@@ -874,22 +1002,6 @@ public abstract class InquiryGeneratorBase : IIncrementalGenerator
             ? DialectOwnershipKind.UnknownLeader
             : DialectOwnershipKind.UnknownFollower;
         return new DialectOwnership(kind, joined, unknownDialect);
-    }
-
-    private static IEnumerable<string> ReadDialectName(IAssemblySymbol assembly)
-    {
-        foreach (var attribute in assembly.GetAttributes())
-        {
-            if (attribute.AttributeClass?.ToDisplayString() != DialectAttributeFullName)
-            {
-                continue;
-            }
-
-            if (attribute.ConstructorArguments.Length > 0)
-            {
-                yield return attribute.ConstructorArguments[0].Value as string ?? string.Empty;
-            }
-        }
     }
 
     private static string FormatDialectForDiagnostic(string dialect)

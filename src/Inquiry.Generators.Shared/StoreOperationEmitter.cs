@@ -86,8 +86,8 @@ internal static class StoreOperationEmitter
                 break;
 
             case StoreOperation.SelectOneByKey:
-                AppendHeader(source, method, parameters, isAsync: true);
-                EmitFastQuerySingleByKeys(source, sqlBuilder, entityType, structMat, baseSelectField ?? "_sqlSelectByKey", entity.Keys, method.Parameters, cancellation, indent: "        ", filterBinder: filterBinder);
+                AppendHeader(source, method, parameters, isAsync: false);
+                EmitFastQuerySingleByKeys(source, sqlBuilder, entityType, structMat, baseSelectField ?? "_sqlSelectByKey", entity.Keys, method.Parameters, cancellation, indent: "        ", filterBinder: filterBinder, isAwait: false);
                 source.AppendLine("    }");
                 break;
 
@@ -1181,32 +1181,35 @@ internal static class StoreOperationEmitter
         EquatableArray<ParameterData> methodParameters,
         string cancellation,
         string indent,
-        string? filterBinder = null)
+        string? filterBinder = null,
+        bool isAwait = true)
     {
+        var prefix = isAwait ? "return await " : "return ";
+        var suffix = isAwait ? ").ConfigureAwait(false);" : ");";
         if (keyColumns.Count == 1)
         {
             var keyParam = methodParameters[0];
-            source.AppendLine($"{indent}return await Inquiry.QueryGeneratedSingleOrDefaultAsync<{entityType}, {keyParam.TypeDisplay}, {structMat}>(");
+            source.AppendLine($"{indent}{prefix}Inquiry.QueryGeneratedSingleOrDefaultAsync<{entityType}, {keyParam.TypeDisplay}, {structMat}>(");
             source.AppendLine($"{indent}    new global::Inquiry.Commands.InquiryGeneratedCommand<{keyParam.TypeDisplay}>(");
             source.AppendLine($"{indent}        {sqlField},");
             source.AppendLine($"{indent}        {keyParam.Identifier},");
             AppendBinderLambda(source, sqlBuilder, "_key", keyColumns.AsImmutableArray(), _ => "_key", indent + "        ", emitSizePrecision: true, trailingComma: false, filterBinder: filterBinder);
             source.AppendLine($"{indent}    ),");
             source.AppendLine($"{indent}    default,");
-            source.AppendLine($"{indent}    {cancellation}).ConfigureAwait(false);");
+            source.AppendLine($"{indent}    {cancellation}{suffix}");
             return;
         }
 
         var tupleArgs = string.Join(", ", Take(methodParameters, keyColumns.Count).Select(p => p.Identifier));
         var tupleType = "(" + string.Join(", ", Take(methodParameters, keyColumns.Count).Select(p => p.TypeDisplay)) + ")";
-        source.AppendLine($"{indent}return await Inquiry.QueryGeneratedSingleOrDefaultAsync<{entityType}, {tupleType}, {structMat}>(");
+        source.AppendLine($"{indent}{prefix}Inquiry.QueryGeneratedSingleOrDefaultAsync<{entityType}, {tupleType}, {structMat}>(");
         source.AppendLine($"{indent}    new global::Inquiry.Commands.InquiryGeneratedCommand<{tupleType}>(");
         source.AppendLine($"{indent}        {sqlField},");
         source.AppendLine($"{indent}        ({tupleArgs}),");
         AppendBinderLambda(source, sqlBuilder, "_keys", keyColumns.AsImmutableArray(), i => $"_keys.Item{i + 1}", indent + "        ", emitSizePrecision: true, trailingComma: false, filterBinder: filterBinder);
         source.AppendLine($"{indent}    ),");
         source.AppendLine($"{indent}    default,");
-        source.AppendLine($"{indent}    {cancellation}).ConfigureAwait(false);");
+        source.AppendLine($"{indent}    {cancellation}{suffix}");
     }
 
     private static void EmitFastQueryByFields(

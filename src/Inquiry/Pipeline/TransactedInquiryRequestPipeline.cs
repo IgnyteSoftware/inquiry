@@ -741,10 +741,33 @@ internal sealed class TransactedInquiryRequestPipeline : IInquiryRequestPipeline
                 var reader = await dbCommand.ExecuteReaderAsync(readBehavior, cancellationToken).ConfigureAwait(false);
                 commandResources.OwnReader(reader);
                 materializer = InquiryMaterializerBinding.Bind(materializer, reader);
-                rows = InquiryBufferedList<T>.Start(-1);
+                var list = new List<T>();
+                rows = list;
                 while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
-                    InquiryBufferedList<T>.Add(ref rows, materializer.Materialize(reader));
+                    var item = materializer.Materialize(reader);
+                    if (list.Count == list.Capacity && list.Count >= InquiryBufferedList<T>.PoolThreshold)
+                    {
+                        var pooled = InquiryBufferedList<T>.Promote(list, item);
+                        rows = pooled;
+                        var segment = pooled.CurrentSegment;
+                        var index = pooled.CurrentIndex;
+                        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                        {
+                            if ((uint)index >= (uint)segment.Length)
+                            {
+                                segment = pooled.AdvanceSegment(index);
+                                index = 0;
+                            }
+
+                            segment[index++] = materializer.Materialize(reader);
+                        }
+
+                        pooled.CommitIndex(index);
+                        break;
+                    }
+
+                    list.Add(item);
                 }
 
                 if (HasInterceptors)
@@ -819,10 +842,33 @@ internal sealed class TransactedInquiryRequestPipeline : IInquiryRequestPipeline
                 var reader = await dbCommand.ExecuteReaderAsync(SequentialReadBehavior, cancellationToken).ConfigureAwait(false);
                 commandResources.OwnReader(reader);
                 materializer = InquiryMaterializerBinding.Bind<T, TMaterializer>(materializer, reader);
-                rows = InquiryBufferedList<T>.Start(capacityHint);
+                var list = capacityHint > 0 ? new List<T>(capacityHint) : new List<T>();
+                rows = list;
                 while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
-                    InquiryBufferedList<T>.Add(ref rows, materializer.Materialize(reader));
+                    var item = materializer.Materialize(reader);
+                    if (list.Count == list.Capacity && list.Count >= InquiryBufferedList<T>.PoolThreshold)
+                    {
+                        var pooled = InquiryBufferedList<T>.Promote(list, item);
+                        rows = pooled;
+                        var segment = pooled.CurrentSegment;
+                        var index = pooled.CurrentIndex;
+                        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                        {
+                            if ((uint)index >= (uint)segment.Length)
+                            {
+                                segment = pooled.AdvanceSegment(index);
+                                index = 0;
+                            }
+
+                            segment[index++] = materializer.Materialize(reader);
+                        }
+
+                        pooled.CommitIndex(index);
+                        break;
+                    }
+
+                    list.Add(item);
                 }
 
                 if (HasInterceptors)
@@ -1270,10 +1316,33 @@ internal sealed class TransactedInquiryRequestPipeline : IInquiryRequestPipeline
                 var reader = await dbCommand.ExecuteReaderAsync(SequentialReadBehavior, cancellationToken).ConfigureAwait(false);
                 commandResources.OwnReader(reader);
                 materializer = InquiryMaterializerBinding.Bind<T, TMaterializer>(materializer, reader);
-                rows = InquiryBufferedList<T>.Start(capacityHint);
+                var list = capacityHint > 0 ? new List<T>(capacityHint) : new List<T>();
+                rows = list;
                 while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
-                    InquiryBufferedList<T>.Add(ref rows, materializer.Materialize(reader));
+                    var item = materializer.Materialize(reader);
+                    if (list.Count == list.Capacity && list.Count >= InquiryBufferedList<T>.PoolThreshold)
+                    {
+                        var pooled = InquiryBufferedList<T>.Promote(list, item);
+                        rows = pooled;
+                        var segment = pooled.CurrentSegment;
+                        var index = pooled.CurrentIndex;
+                        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                        {
+                            if ((uint)index >= (uint)segment.Length)
+                            {
+                                segment = pooled.AdvanceSegment(index);
+                                index = 0;
+                            }
+
+                            segment[index++] = materializer.Materialize(reader);
+                        }
+
+                        pooled.CommitIndex(index);
+                        break;
+                    }
+
+                    list.Add(item);
                 }
 
                 if (interceptorCommand is not null)

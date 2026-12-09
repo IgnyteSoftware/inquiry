@@ -45,20 +45,27 @@ internal sealed class DefaultInquiry : IInquiry
     // The caller's async context already references the same holder, so the mutation is
     // visible across the await boundary.
     private readonly AsyncLocal<AmbientTransactionSlot?> _ambientSlot = new();
+    private int _hasEverBegunTransaction;
 
     // Monotonic counter for unique savepoint names. The savepoint name is only seen by the
     // database (and by debugging traces); a simple incrementing integer is sufficient and
     // ensures uniqueness even if multiple savepoints are nested or created back-to-back.
     private long _savepointCounter;
 
-    private sealed class AmbientTransactionSlot
+    internal sealed class AmbientTransactionSlot
     {
         public TransactedInquiryRequestPipeline? Pipeline;
         public IsolationLevel IsolationLevel;
         public AmbientTransactionSlotState State;
+
+        public void Close()
+        {
+            Pipeline = null;
+            State = AmbientTransactionSlotState.Closed;
+        }
     }
 
-    private enum AmbientTransactionSlotState
+    internal enum AmbientTransactionSlotState
     {
         Pending,
         Active,
@@ -88,6 +95,11 @@ internal sealed class DefaultInquiry : IInquiry
     {
         get
         {
+            if (Volatile.Read(ref _hasEverBegunTransaction) == 0)
+            {
+                return _defaultPipeline;
+            }
+
             var slot = _ambientSlot.Value;
             if (slot is null)
             {
@@ -113,6 +125,11 @@ internal sealed class DefaultInquiry : IInquiry
     {
         get
         {
+            if (Volatile.Read(ref _hasEverBegunTransaction) == 0)
+            {
+                return null;
+            }
+
             var slot = _ambientSlot.Value;
             if (slot?.State == AmbientTransactionSlotState.Closed)
             {
@@ -120,6 +137,14 @@ internal sealed class DefaultInquiry : IInquiry
             }
 
             return slot?.Pipeline;
+        }
+    }
+
+    internal void DetachAmbientSlot(AmbientTransactionSlot slot)
+    {
+        if (ReferenceEquals(_ambientSlot.Value, slot))
+        {
+            _ambientSlot.Value = null;
         }
     }
 
@@ -284,7 +309,7 @@ internal sealed class DefaultInquiry : IInquiry
         options ??= new Inquiry.BulkCopy.InquiryBulkInsertOptions();
         options.Validate();
 
-        var ambientSlot = _ambientSlot.Value;
+        var ambientSlot = Volatile.Read(ref _hasEverBegunTransaction) == 0 ? null : _ambientSlot.Value;
         if (ambientSlot?.State == AmbientTransactionSlotState.Closed)
         {
             throw CreateClosedAmbientTransactionException();
@@ -562,6 +587,7 @@ internal sealed class DefaultInquiry : IInquiry
         // connection + transaction are open — the caller observes that mutation via
         // the shared slot reference.
         var slot = new AmbientTransactionSlot { IsolationLevel = isolationLevel };
+        Volatile.Write(ref _hasEverBegunTransaction, 1);
         _ambientSlot.Value = slot;
 
         return BeginTransactionCoreAsync(slot, isolationLevel, cancellationToken);
@@ -585,18 +611,7 @@ internal sealed class DefaultInquiry : IInquiry
                 transaction,
                 pipeline,
                 this,
-                onDetach: () =>
-                {
-                    if (ReferenceEquals(_ambientSlot.Value, slot))
-                    {
-                        _ambientSlot.Value = null;
-                    }
-                },
-                onClose: () =>
-                {
-                    slot.Pipeline = null;
-                    slot.State = AmbientTransactionSlotState.Closed;
-                });
+                slot);
         }
         catch
         {

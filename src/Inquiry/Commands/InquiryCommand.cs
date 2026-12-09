@@ -10,7 +10,7 @@ namespace Inquiry.Commands;
 public sealed class InquiryCommand
 {
     private readonly InquiryParameter[] _parameters;
-    private readonly IReadOnlyList<InquiryParameter> _parameterView;
+    private IReadOnlyList<InquiryParameter>? _parameterView;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="InquiryCommand"/> class.
@@ -42,7 +42,30 @@ public sealed class InquiryCommand
         CommandText = commandText;
         ArgumentNullException.ThrowIfNull(parameters);
         _parameters = parameters.Count == 0 ? Array.Empty<InquiryParameter>() : parameters.ToArray();
-        _parameterView = _parameters.Length == 0 ? Array.Empty<InquiryParameter>() : Array.AsReadOnly(_parameters);
+        _parameterView = _parameters.Length == 0 ? Array.Empty<InquiryParameter>() : null;
+        CommandType = commandType;
+        CommandTimeout = commandTimeout;
+    }
+
+    private InquiryCommand(
+        string commandText,
+        InquiryParameter[] ownedParameters,
+        CommandType? commandType,
+        int? commandTimeout)
+    {
+        if (string.IsNullOrWhiteSpace(commandText))
+        {
+            throw new ArgumentException("Command text cannot be empty.", nameof(commandText));
+        }
+
+        if (commandTimeout is < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(commandTimeout), commandTimeout, "Command timeout cannot be negative.");
+        }
+
+        CommandText = commandText;
+        _parameters = ownedParameters;
+        _parameterView = ownedParameters.Length == 0 ? Array.Empty<InquiryParameter>() : null;
         CommandType = commandType;
         CommandTimeout = commandTimeout;
     }
@@ -66,6 +89,13 @@ public sealed class InquiryCommand
         DbCommandBinder = dbCommandBinder ?? throw new ArgumentNullException(nameof(dbCommandBinder));
     }
 
+    internal static InquiryCommand CreateOwned(
+        string commandText,
+        InquiryParameter[] ownedParameters,
+        CommandType? commandType = null,
+        int? commandTimeout = null)
+        => new(commandText, ownedParameters, commandType, commandTimeout);
+
     /// <summary>
     /// Gets the SQL command text.
     /// </summary>
@@ -76,7 +106,7 @@ public sealed class InquiryCommand
     /// Replacing items in the caller's collection does not change this command. Parameter values
     /// are not deep-copied; mutable values and binder-captured state remain the caller's responsibility.
     /// </summary>
-    public IReadOnlyList<InquiryParameter> Parameters => _parameterView;
+    public IReadOnlyList<InquiryParameter> Parameters => _parameterView ??= Array.AsReadOnly(_parameters);
 
     /// <summary>
     /// Internal accessor used by the pipeline binder to iterate the parameters as a strongly-typed

@@ -5,11 +5,29 @@ namespace Inquiry.Generators.Infrastructure;
 
 internal static class GeneratorHelpers
 {
+    public static bool IsNamespace(INamespaceSymbol? ns, string segment0)
+        => ns is { IsGlobalNamespace: false }
+            && ns.Name == segment0
+            && ns.ContainingNamespace is { IsGlobalNamespace: true };
+
+    public static bool IsNamespace(INamespaceSymbol? ns, string segment0, string segment1)
+        => ns is { IsGlobalNamespace: false }
+            && ns.Name == segment1
+            && IsNamespace(ns.ContainingNamespace, segment0);
+
     public static AttributeData? GetEntityAttribute(ISymbol symbol, string shortName)
     {
-        return symbol.GetAttributes().FirstOrDefault(a =>
-            a.AttributeClass?.Name == shortName &&
-            a.AttributeClass.ContainingNamespace.ToDisplayString() == KnownSymbols.EntityAttributeNamespace);
+        foreach (var attribute in symbol.GetAttributes())
+        {
+            if (attribute.AttributeClass is { } attrClass
+                && attrClass.Name == shortName
+                && IsNamespace(attrClass.ContainingNamespace, "Inquiry", "Entities"))
+            {
+                return attribute;
+            }
+        }
+
+        return null;
     }
 
     /// <summary>
@@ -68,8 +86,18 @@ internal static class GeneratorHelpers
     }
 
     internal static bool HasEntityAttribute(ISymbol symbol)
-        => symbol.GetAttributes().Any(static attribute =>
-            attribute.AttributeClass?.ContainingNamespace?.ToDisplayString() == KnownSymbols.EntityAttributeNamespace);
+    {
+        foreach (var attribute in symbol.GetAttributes())
+        {
+            if (attribute.AttributeClass is { } attrClass
+                && IsNamespace(attrClass.ContainingNamespace, "Inquiry", "Entities"))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>
     /// Returns <paramref name="name"/> with the <c>@</c> prefix when it is a reserved C# word, or
@@ -79,9 +107,8 @@ internal static class GeneratorHelpers
         => SyntaxFacts.GetKeywordKind(name) == SyntaxKind.None && name != "await" ? name : "@" + name;
 
     public static bool IsStoreAttribute(AttributeData attribute)
-    {
-        return attribute.AttributeClass?.ContainingNamespace?.ToDisplayString() == KnownSymbols.StoreAttributeNamespace;
-    }
+        => attribute.AttributeClass is { } attrClass
+            && IsNamespace(attrClass.ContainingNamespace, "Inquiry", "Stores");
 
     public static string? GetConstructorString(AttributeData attribute)
     {
@@ -198,9 +225,9 @@ internal static class GeneratorHelpers
         for (var current = symbol.BaseType; current is not null; current = current.BaseType)
         {
             if (current is { IsGenericType: true } &&
-                current.ContainingNamespace.ToDisplayString() == KnownSymbols.StoreNamespace &&
                 current.Name == "InquiryStore" &&
-                current.TypeArguments.Length == 1)
+                current.TypeArguments.Length == 1 &&
+                IsNamespace(current.ContainingNamespace, "Inquiry", "Stores"))
             {
                 entityType = current.TypeArguments[0];
                 return true;
@@ -228,9 +255,9 @@ internal static class GeneratorHelpers
     }
 
     public static bool IsCancellationToken(ITypeSymbol type)
-    {
-        return type.ToDisplayString(SymbolDisplayFormat.FullyQualifiedFormat) == "global::System.Threading.CancellationToken";
-    }
+        => type.Name == "CancellationToken"
+            && type.ContainingType is null
+            && IsNamespace(type.ContainingNamespace, "System", "Threading");
 
     public static string Escape(string value)
     {
@@ -290,13 +317,22 @@ internal static class GeneratorHelpers
 
     public static string GetHintName(INamedTypeSymbol symbol, string generatedKind)
     {
-        var containingTypes = new Stack<string>();
-        for (var current = symbol; current is not null; current = current.ContainingType)
+        string typeIdentity;
+        if (symbol.ContainingType is null)
         {
-            containingTypes.Push(current.MetadataName);
+            typeIdentity = symbol.MetadataName;
+        }
+        else
+        {
+            var containingTypes = new Stack<string>();
+            for (var current = symbol; current is not null; current = current.ContainingType)
+            {
+                containingTypes.Push(current.MetadataName);
+            }
+
+            typeIdentity = string.Join("+", containingTypes);
         }
 
-        var typeIdentity = string.Join("+", containingTypes);
         // A namespace segment that is a reserved word displays with the @ prefix, as in Acme.@internal.
         // A hint name cannot contain @, and the generator stops when one does.
         var namespacePrefix = symbol.ContainingNamespace.IsGlobalNamespace

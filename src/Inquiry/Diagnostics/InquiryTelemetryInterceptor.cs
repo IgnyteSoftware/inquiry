@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
@@ -22,6 +23,44 @@ namespace Inquiry.Diagnostics;
 /// </remarks>
 internal sealed class InquiryTelemetryInterceptor : IInquiryCommandInterceptor, IInquiryInterceptorActivation
 {
+    private const int MaxCachedSqlInfo = 512;
+
+    // Bounded cache of parsed (Operation, Table) metadata per SQL text. Generated stores pass
+    // compile-time const strings, so steady-state telemetry avoids re-parsing SQL and allocating
+    // operation/table strings on every execution.
+    private static readonly ConcurrentDictionary<string, CachedSqlInfo> _sqlInfoCache = new(StringComparer.Ordinal);
+    private static int _sqlInfoCacheCount;
+
+    private readonly struct CachedSqlInfo
+    {
+        public readonly string Operation;
+        public readonly string? Table;
+
+        public CachedSqlInfo(string operation, string? table)
+        {
+            Operation = operation;
+            Table = table;
+        }
+    }
+
+    internal readonly struct TelemetryScope
+    {
+        internal Activity? Activity { get; }
+        internal long StartTimestamp { get; }
+        internal string DbSystem { get; }
+        internal string Operation { get; }
+
+        internal TelemetryScope(Activity? activity, long startTimestamp, string dbSystem, string operation)
+        {
+            Activity = activity;
+            StartTimestamp = startTimestamp;
+            DbSystem = dbSystem;
+            Operation = operation;
+        }
+
+        internal bool IsActive => StartTimestamp != 0;
+    }
+
     private readonly InquiryTelemetryOptions _options;
     private readonly ILogger _logger;
 
@@ -36,7 +75,6 @@ internal sealed class InquiryTelemetryInterceptor : IInquiryCommandInterceptor, 
         public long StartTimestamp;
         public string DbSystem = "other_sql";
         public string Operation = "";
-        public string? Table;
     }
 
     public InquiryTelemetryInterceptor(InquiryTelemetryOptions options, ILoggerFactory? loggerFactory)
@@ -53,6 +91,124 @@ internal sealed class InquiryTelemetryInterceptor : IInquiryCommandInterceptor, 
             || _logger.IsEnabled(LogLevel.Debug)
             || _logger.IsEnabled(LogLevel.Error);
 
+    internal TelemetryScope Start(DbCommand command)
+    {
+        var commandText = command.CommandText;
+        var sqlInfo = GetSqlInfo(commandText);
+        var dbSystem = InquiryTelemetry.MapDbSystem(command);
+        var startTimestamp = Stopwatch.GetTimestamp();
+
+        Activity? activity = null;
+        try
+        {
+            if (InquiryTelemetry._activitySource.HasListeners())
+            {
+                activity = InquiryTelemetry._activitySource.StartActivity(sqlInfo.Operation, ActivityKind.Client);
+                if (activity is not null)
+                {
+                    activity.SetTag("db.system.name", dbSystem);
+                    activity.SetTag("db.operation.name", sqlInfo.Operation);
+                    if (_options.RecordCommandText)
+                    {
+                        if (sqlInfo.Table is not null)
+                        {
+                            activity.SetTag("db.collection.name", sqlInfo.Table);
+                        }
+
+                        activity.SetTag("db.query.text", commandText);
+                    }
+                }
+            }
+
+            if (_logger.IsEnabled(LogLevel.Debug))
+            {
+                Log.Executing(_logger, sqlInfo.Operation, _options.RecordCommandText ? commandText : "(redacted)");
+            }
+        }
+        catch
+        {
+            activity?.Dispose();
+            throw;
+        }
+
+        return new TelemetryScope(activity, startTimestamp, dbSystem, sqlInfo.Operation);
+    }
+
+    internal void Complete(in TelemetryScope scope, int? recordsAffected)
+    {
+        if (!scope.IsActive)
+        {
+            return;
+        }
+
+        var elapsed = Stopwatch.GetElapsedTime(scope.StartTimestamp);
+
+        if (InquiryTelemetry._commandDuration.Enabled)
+        {
+            InquiryTelemetry._commandDuration.Record(
+                elapsed.TotalSeconds,
+                new KeyValuePair<string, object?>("db.system.name", scope.DbSystem),
+                new KeyValuePair<string, object?>("db.operation.name", scope.Operation));
+        }
+
+        if (scope.Activity is { } activity)
+        {
+            if (recordsAffected is { } affected)
+            {
+                activity.SetTag("db.response.affected_rows", affected);
+            }
+
+            activity.Dispose();
+        }
+
+        if (_logger.IsEnabled(LogLevel.Debug))
+        {
+            Log.Executed(_logger, scope.Operation, elapsed.TotalMilliseconds, recordsAffected);
+        }
+    }
+
+    internal void Fail(in TelemetryScope scope, Exception exception)
+    {
+        if (!scope.IsActive)
+        {
+            return;
+        }
+
+        var elapsed = Stopwatch.GetElapsedTime(scope.StartTimestamp);
+        var errorType = InquiryTelemetry.ErrorType(exception);
+
+        if (InquiryTelemetry._commandDuration.Enabled)
+        {
+            InquiryTelemetry._commandDuration.Record(
+                elapsed.TotalSeconds,
+                new KeyValuePair<string, object?>("db.system.name", scope.DbSystem),
+                new KeyValuePair<string, object?>("db.operation.name", scope.Operation),
+                new KeyValuePair<string, object?>("error.type", errorType));
+        }
+
+        if (scope.Activity is { } activity)
+        {
+            InquiryTelemetry.SetError(activity, exception, _options.RecordCommandText);
+            activity.Dispose();
+        }
+
+        if (_options.RecordCommandText)
+        {
+            Log.Failed(_logger, exception, scope.Operation, elapsed.TotalMilliseconds);
+        }
+        else if (_logger.IsEnabled(LogLevel.Error))
+        {
+            // A logged exception prints its provider message, which can quote SQL names.
+            var cause = InquiryTelemetry.CancellationCause(exception);
+            Log.FailedRedacted(
+                _logger,
+                scope.Operation,
+                elapsed.TotalMilliseconds,
+                errorType,
+                cause is null ? null : InquiryTelemetry.ErrorType(cause));
+        }
+    }
+
     public ValueTask CommandExecutingAsync(InquiryCommandContext context, CancellationToken cancellationToken = default)
     {
         if (!IsActive)
@@ -60,43 +216,16 @@ internal sealed class InquiryTelemetryInterceptor : IInquiryCommandInterceptor, 
             return ValueTask.CompletedTask;
         }
 
-        var commandText = context.Command.CommandText;
+        var scope = Start(context.Command);
         var state = new CommandState
         {
-            DbSystem = InquiryTelemetry.MapDbSystem(context.Command),
-            Operation = OperationName(commandText),
-            Table = _options.RecordCommandText ? TableName(commandText) : null,
-            StartTimestamp = Stopwatch.GetTimestamp(),
+            Activity = scope.Activity,
+            StartTimestamp = scope.StartTimestamp,
+            DbSystem = scope.DbSystem,
+            Operation = scope.Operation,
         };
 
-        if (InquiryTelemetry._activitySource.HasListeners())
-        {
-            var activity = InquiryTelemetry._activitySource.StartActivity(state.Operation, ActivityKind.Client);
-            if (activity is not null)
-            {
-                activity.SetTag("db.system.name", state.DbSystem);
-                activity.SetTag("db.operation.name", state.Operation);
-                if (state.Table is not null)
-                {
-                    activity.SetTag("db.collection.name", state.Table);
-                }
-
-                if (_options.RecordCommandText)
-                {
-                    activity.SetTag("db.query.text", commandText);
-                }
-
-                state.Activity = activity;
-            }
-        }
-
         _inflight.AddOrUpdate(context.Command, state);
-
-        if (_logger.IsEnabled(LogLevel.Debug))
-        {
-            Log.Executing(_logger, state.Operation, _options.RecordCommandText ? context.Command.CommandText : "(redacted)");
-        }
-
         return ValueTask.CompletedTask;
     }
 
@@ -108,28 +237,8 @@ internal sealed class InquiryTelemetryInterceptor : IInquiryCommandInterceptor, 
         }
 
         _inflight.Remove(context.Command);
-        var elapsed = Stopwatch.GetElapsedTime(state.StartTimestamp);
-
-        InquiryTelemetry._commandDuration.Record(
-            elapsed.TotalSeconds,
-            new KeyValuePair<string, object?>("db.system.name", state.DbSystem),
-            new KeyValuePair<string, object?>("db.operation.name", state.Operation));
-
-        if (state.Activity is { } activity)
-        {
-            if (context.RecordsAffected is { } affected)
-            {
-                activity.SetTag("db.response.affected_rows", affected);
-            }
-
-            activity.Dispose();
-        }
-
-        if (_logger.IsEnabled(LogLevel.Debug))
-        {
-            Log.Executed(_logger, state.Operation, elapsed.TotalMilliseconds, context.RecordsAffected);
-        }
-
+        var scope = new TelemetryScope(state.Activity, state.StartTimestamp, state.DbSystem, state.Operation);
+        Complete(in scope, context.RecordsAffected);
         return ValueTask.CompletedTask;
     }
 
@@ -141,38 +250,35 @@ internal sealed class InquiryTelemetryInterceptor : IInquiryCommandInterceptor, 
         }
 
         _inflight.Remove(context.Command);
-        var elapsed = Stopwatch.GetElapsedTime(state.StartTimestamp);
-        var errorType = InquiryTelemetry.ErrorType(context.Exception);
-
-        InquiryTelemetry._commandDuration.Record(
-            elapsed.TotalSeconds,
-            new KeyValuePair<string, object?>("db.system.name", state.DbSystem),
-            new KeyValuePair<string, object?>("db.operation.name", state.Operation),
-            new KeyValuePair<string, object?>("error.type", errorType));
-
-        if (state.Activity is { } activity)
-        {
-            InquiryTelemetry.SetError(activity, context.Exception, _options.RecordCommandText);
-            activity.Dispose();
-        }
-
-        if (_options.RecordCommandText)
-        {
-            Log.Failed(_logger, context.Exception, state.Operation, elapsed.TotalMilliseconds);
-        }
-        else if (_logger.IsEnabled(LogLevel.Error))
-        {
-            // A logged exception prints its provider message, which can quote SQL names.
-            var cause = InquiryTelemetry.CancellationCause(context.Exception);
-            Log.FailedRedacted(
-                _logger,
-                state.Operation,
-                elapsed.TotalMilliseconds,
-                errorType,
-                cause is null ? null : InquiryTelemetry.ErrorType(cause));
-        }
-
+        var scope = new TelemetryScope(state.Activity, state.StartTimestamp, state.DbSystem, state.Operation);
+        Fail(in scope, context.Exception);
         return ValueTask.CompletedTask;
+    }
+
+    private static CachedSqlInfo GetSqlInfo(string commandText)
+    {
+        if (_sqlInfoCache.TryGetValue(commandText, out var cached))
+        {
+            return cached;
+        }
+
+        var info = new CachedSqlInfo(OperationName(commandText), TableName(commandText));
+        if (Volatile.Read(ref _sqlInfoCacheCount) < MaxCachedSqlInfo)
+        {
+            if (Interlocked.Increment(ref _sqlInfoCacheCount) <= MaxCachedSqlInfo)
+            {
+                if (!_sqlInfoCache.TryAdd(commandText, info))
+                {
+                    Interlocked.Decrement(ref _sqlInfoCacheCount);
+                }
+            }
+            else
+            {
+                Interlocked.Decrement(ref _sqlInfoCacheCount);
+            }
+        }
+
+        return info;
     }
 
     /// <summary>Extracts the leading SQL keyword (SELECT/INSERT/...) as the span/log operation name.</summary>
@@ -185,7 +291,73 @@ internal sealed class InquiryTelemetryInterceptor : IInquiryCommandInterceptor, 
             end++;
         }
 
-        return end == 0 ? "SQL" : span[..end].ToString().ToUpperInvariant();
+        if (end == 0)
+        {
+            return "SQL";
+        }
+
+        var word = span[..end];
+        if (word.Equals("SELECT", StringComparison.OrdinalIgnoreCase))
+        {
+            return "SELECT";
+        }
+
+        if (word.Equals("INSERT", StringComparison.OrdinalIgnoreCase))
+        {
+            return "INSERT";
+        }
+
+        if (word.Equals("UPDATE", StringComparison.OrdinalIgnoreCase))
+        {
+            return "UPDATE";
+        }
+
+        if (word.Equals("DELETE", StringComparison.OrdinalIgnoreCase))
+        {
+            return "DELETE";
+        }
+
+        if (word.Equals("MERGE", StringComparison.OrdinalIgnoreCase))
+        {
+            return "MERGE";
+        }
+
+        if (word.Equals("WITH", StringComparison.OrdinalIgnoreCase))
+        {
+            return "WITH";
+        }
+
+        if (word.Equals("EXEC", StringComparison.OrdinalIgnoreCase))
+        {
+            return "EXEC";
+        }
+
+        if (word.Equals("EXECUTE", StringComparison.OrdinalIgnoreCase))
+        {
+            return "EXECUTE";
+        }
+
+        if (word.Equals("CALL", StringComparison.OrdinalIgnoreCase))
+        {
+            return "CALL";
+        }
+
+        if (word.Equals("PRAGMA", StringComparison.OrdinalIgnoreCase))
+        {
+            return "PRAGMA";
+        }
+
+        if (word.Equals("BEGIN", StringComparison.OrdinalIgnoreCase))
+        {
+            return "BEGIN";
+        }
+
+        if (word.Equals("DECLARE", StringComparison.OrdinalIgnoreCase))
+        {
+            return "DECLARE";
+        }
+
+        return word.ToString().ToUpperInvariant();
     }
 
     /// <summary>
@@ -365,9 +537,12 @@ internal sealed class InquiryTelemetryInterceptor : IInquiryCommandInterceptor, 
             }
 
             var close = open == '[' ? ']' : open;
-            var raw = sql[(pos + 1)..(end - 1)].ToString();
+            var inner = sql[(pos + 1)..(end - 1)];
             pos = end;
-            return raw.Replace(new string(close, 2), close.ToString(), StringComparison.Ordinal);
+            var raw = inner.ToString();
+            return inner.IndexOf(close) < 0
+                ? raw
+                : raw.Replace(new string(close, 2), close.ToString(), StringComparison.Ordinal);
         }
 
         var word = ReadWord(sql, ref pos);

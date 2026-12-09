@@ -12,7 +12,8 @@ internal static class SchemaManifestWriter
 
     public static string Write(SchemaManifestData manifest)
     {
-        var b = new StringBuilder();
+        var estimated = 128 + (manifest.Tables.Count * 768) + (manifest.ProviderArtifacts.Count * 192);
+        var b = new StringBuilder(estimated);
         b.Append("{\"formatVersion\":1,\"providerId\":");
         String(b, manifest.ProviderId);
         b.Append(",\"tables\":[");
@@ -28,13 +29,16 @@ internal static class SchemaManifestWriter
     {
         using var hash = SHA256.Create();
         var bytes = hash.ComputeHash(Encoding.UTF8.GetBytes(json));
-        var b = new StringBuilder(64);
-        foreach (var value in bytes)
+        const string hex = "0123456789abcdef";
+        var chars = new char[bytes.Length * 2];
+        for (var i = 0; i < bytes.Length; i++)
         {
-            b.Append(value.ToString("x2", CultureInfo.InvariantCulture));
+            var value = bytes[i];
+            chars[i * 2] = hex[value >> 4];
+            chars[(i * 2) + 1] = hex[value & 0xF];
         }
 
-        return b.ToString();
+        return new string(chars);
     }
 
     public static IReadOnlyList<string> Chunk(string json)
@@ -45,8 +49,9 @@ internal static class SchemaManifestWriter
 
     public static bool TryBuildTransport(string json, int maxChunks, out IReadOnlyList<string> chunks, out int requiredChunkCount)
     {
-        var retained = new List<string>(System.Math.Min(maxChunks, 16));
-        var b = new StringBuilder();
+        var estimatedChunks = Math.Max(1, (json.Length / ChunkByteLimit) + 1);
+        var retained = new List<string>(Math.Min(maxChunks, estimatedChunks));
+        var chunkStart = 0;
         var bytes = 0;
         requiredChunkCount = 0;
         var overflow = false;
@@ -54,28 +59,27 @@ internal static class SchemaManifestWriter
         while (i < json.Length)
         {
             var scalarBytes = Utf8ByteCount(json, i, out var charCount);
-            if (bytes + scalarBytes > ChunkByteLimit && b.Length > 0)
+            if (bytes + scalarBytes > ChunkByteLimit && i > chunkStart)
             {
                 requiredChunkCount++;
                 if (!overflow && requiredChunkCount <= maxChunks)
                 {
-                    retained.Add(b.ToString());
+                    retained.Add(json.Substring(chunkStart, i - chunkStart));
                 }
                 else
                 { overflow = true; retained.Clear(); }
-                b.Clear();
+                chunkStart = i;
                 bytes = 0;
             }
-            b.Append(json, i, charCount);
             bytes += scalarBytes;
             i += charCount;
         }
-        if (b.Length > 0)
+        if (i > chunkStart)
         {
             requiredChunkCount++;
             if (!overflow && requiredChunkCount <= maxChunks)
             {
-                retained.Add(b.ToString());
+                retained.Add(chunkStart == 0 && i == json.Length ? json : json.Substring(chunkStart, i - chunkStart));
             }
             else
             { overflow = true; retained.Clear(); }
@@ -173,9 +177,21 @@ internal static class SchemaManifestWriter
     {
         b.Append('"');
         var i = 0;
+        var runStart = 0;
         while (i < value.Length)
         {
             var c = value[i];
+            if (c >= ' ' && c != '"' && c != '\\' && !char.IsSurrogate(c))
+            {
+                i++;
+                continue;
+            }
+
+            if (i > runStart)
+            {
+                b.Append(value, runStart, i - runStart);
+            }
+
             switch (c)
             {
                 case '"':
@@ -200,23 +216,26 @@ internal static class SchemaManifestWriter
                     b.Append("\\t");
                     break;
                 default:
-                    if (c < ' ' || char.IsSurrogate(c) && !(char.IsHighSurrogate(c) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1])))
+                    if (c < ' ' || !(char.IsHighSurrogate(c) && i + 1 < value.Length && char.IsLowSurrogate(value[i + 1])))
                     {
                         b.Append("\\u").Append(((int)c).ToString("x4", CultureInfo.InvariantCulture));
                     }
                     else
                     {
-                        b.Append(c);
-                        if (char.IsHighSurrogate(c))
-                        {
-                            b.Append(value[++i]);
-                        }
+                        b.Append(c).Append(value[++i]);
                     }
                     break;
             }
 
             i++;
+            runStart = i;
         }
+
+        if (runStart < value.Length)
+        {
+            b.Append(value, runStart, value.Length - runStart);
+        }
+
         b.Append('"');
     }
 }

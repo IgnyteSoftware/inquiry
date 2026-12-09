@@ -78,16 +78,15 @@ internal sealed class GridCommandInterception
 
     internal async ValueTask ExecutingAsync(CancellationToken cancellationToken)
     {
-        var initialized = new InquiryCommandContext(_command, _dbCommand);
+        var context = new InquiryCommandContext(_command, _dbCommand);
         foreach (var interceptor in _interceptors)
         {
-            await interceptor.CommandInitializedAsync(initialized, cancellationToken).ConfigureAwait(false);
+            await interceptor.CommandInitializedAsync(context, cancellationToken).ConfigureAwait(false);
         }
 
-        var executing = new InquiryCommandContext(_command, _dbCommand);
         foreach (var interceptor in _interceptors)
         {
-            await interceptor.CommandExecutingAsync(executing, cancellationToken).ConfigureAwait(false);
+            await interceptor.CommandExecutingAsync(context, cancellationToken).ConfigureAwait(false);
         }
     }
 

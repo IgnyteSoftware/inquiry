@@ -111,17 +111,54 @@ internal sealed class SqlServerInquiryConnectionFactory : IInquiryConnectionFact
             : _retryingOpener.OpenAsync(_openPrimary, cancellationToken);
     }
 
-    private async ValueTask<DbConnection> OpenCoreAsync(string connectionString, CancellationToken cancellationToken)
+    private ValueTask<DbConnection> OpenCoreAsync(string connectionString, CancellationToken cancellationToken)
+    {
+        if (_options.AccessTokenProvider is not null)
+        {
+            return OpenWithAccessTokenAsync(connectionString, cancellationToken);
+        }
+
+        var connection = new SqlConnection(connectionString);
+        Task openTask;
+        try
+        {
+            openTask = connection.OpenAsync(cancellationToken);
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+
+        if (openTask.IsCompletedSuccessfully)
+        {
+            return new ValueTask<DbConnection>(connection);
+        }
+
+        return AwaitOpenAsync(connection, openTask);
+    }
+
+    private static async ValueTask<DbConnection> AwaitOpenAsync(SqlConnection connection, Task openTask)
+    {
+        try
+        {
+            await openTask.ConfigureAwait(false);
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async ValueTask<DbConnection> OpenWithAccessTokenAsync(string connectionString, CancellationToken cancellationToken)
     {
         var connection = new SqlConnection(connectionString);
 
         try
         {
-            if (_options.AccessTokenProvider is not null)
-            {
-                connection.AccessToken = await _options.AccessTokenProvider(cancellationToken).ConfigureAwait(false);
-            }
-
+            connection.AccessToken = await _options.AccessTokenProvider!(cancellationToken).ConfigureAwait(false);
             await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
             return connection;
         }

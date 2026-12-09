@@ -22,9 +22,9 @@ internal sealed record MaterializerGate(
         ImmutableArray<AdHocData> adHocs)
         => new(
             emit,
-            Duplicates(tables.Concat(views).Where(static item => item.Entity.IsMapped).Select(static item => item.Entity.FullyQualifiedName)),
-            Duplicates(projections.Where(static item => item.IsMapped).Select(static item => item.FullyQualifiedName)),
-            Duplicates(adHocs.Where(static item => item.IsMapped).Select(static item => item.FullyQualifiedName)));
+            EntityDuplicates(tables, views),
+            ProjectionDuplicates(projections),
+            AdHocDuplicates(adHocs));
 
     public bool Emits(EntityData entity) => Emit && entity.IsMapped && !IsDuplicateEntity(entity.FullyQualifiedName);
 
@@ -41,9 +41,96 @@ internal sealed record MaterializerGate(
     private static bool Contains(EquatableArray<string> names, string name)
         => names.Count > 0 && names.AsImmutableArray().Contains(name, System.StringComparer.Ordinal);
 
-    private static EquatableArray<string> Duplicates(IEnumerable<string> names)
-        => new(names.GroupBy(static name => name, System.StringComparer.Ordinal)
-            .Where(static group => group.Count() > 1)
-            .Select(static group => group.Key)
-            .ToImmutableArray());
+    private static EquatableArray<string> EntityDuplicates(
+        ImmutableArray<ResolvedEntity> tables,
+        ImmutableArray<ResolvedEntity> views)
+    {
+        var total = tables.Length + views.Length;
+        if (total <= 1)
+        {
+            return EquatableArray<string>.Empty;
+        }
+
+        var seen = new HashSet<string>(System.StringComparer.Ordinal);
+        HashSet<string>? dupSet = null;
+        ImmutableArray<string>.Builder? duplicates = null;
+        for (var i = 0; i < tables.Length; i++)
+        {
+            var entity = tables[i].Entity;
+            if (entity.IsMapped)
+            {
+                TrackDuplicate(entity.FullyQualifiedName, seen, ref dupSet, ref duplicates);
+            }
+        }
+
+        for (var i = 0; i < views.Length; i++)
+        {
+            var entity = views[i].Entity;
+            if (entity.IsMapped)
+            {
+                TrackDuplicate(entity.FullyQualifiedName, seen, ref dupSet, ref duplicates);
+            }
+        }
+
+        return duplicates is null ? EquatableArray<string>.Empty : new EquatableArray<string>(duplicates.ToImmutable());
+    }
+
+    private static EquatableArray<string> ProjectionDuplicates(ImmutableArray<ProjectionData> projections)
+    {
+        if (projections.Length <= 1)
+        {
+            return EquatableArray<string>.Empty;
+        }
+
+        var seen = new HashSet<string>(System.StringComparer.Ordinal);
+        HashSet<string>? dupSet = null;
+        ImmutableArray<string>.Builder? duplicates = null;
+        foreach (var item in projections)
+        {
+            if (item.IsMapped)
+            {
+                TrackDuplicate(item.FullyQualifiedName, seen, ref dupSet, ref duplicates);
+            }
+        }
+
+        return duplicates is null ? EquatableArray<string>.Empty : new EquatableArray<string>(duplicates.ToImmutable());
+    }
+
+    private static EquatableArray<string> AdHocDuplicates(ImmutableArray<AdHocData> adHocs)
+    {
+        if (adHocs.Length <= 1)
+        {
+            return EquatableArray<string>.Empty;
+        }
+
+        var seen = new HashSet<string>(System.StringComparer.Ordinal);
+        HashSet<string>? dupSet = null;
+        ImmutableArray<string>.Builder? duplicates = null;
+        foreach (var item in adHocs)
+        {
+            if (item.IsMapped)
+            {
+                TrackDuplicate(item.FullyQualifiedName, seen, ref dupSet, ref duplicates);
+            }
+        }
+
+        return duplicates is null ? EquatableArray<string>.Empty : new EquatableArray<string>(duplicates.ToImmutable());
+    }
+
+    private static void TrackDuplicate(
+        string name,
+        HashSet<string> seen,
+        ref HashSet<string>? dupSet,
+        ref ImmutableArray<string>.Builder? duplicates)
+    {
+        if (!seen.Add(name))
+        {
+            dupSet ??= new HashSet<string>(System.StringComparer.Ordinal);
+            if (dupSet.Add(name))
+            {
+                duplicates ??= ImmutableArray.CreateBuilder<string>();
+                duplicates.Add(name);
+            }
+        }
+    }
 }

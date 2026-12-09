@@ -48,7 +48,113 @@ internal static class EntityProcessor
         var indexes = DiscoverIndexes(entitySymbol, columns, diagnostics);
         var checks = DiscoverChecks(entitySymbol);
 
-        var keyColumns = columns.Where(static c => c.IsKey).ToImmutableArray();
+        var keyBuilder = ImmutableArray.CreateBuilder<ColumnData>();
+        ColumnData? generatedKey = null;
+        ColumnData? softDeleteFirst = null;
+        ColumnData? softDeleteSecond = null;
+        ColumnData? createdAtFirst = null;
+        ColumnData? createdAtSecond = null;
+        ColumnData? modifiedAtFirst = null;
+        ColumnData? modifiedAtSecond = null;
+        ColumnData? createdByFirst = null;
+        ColumnData? createdBySecond = null;
+        ColumnData? modifiedByFirst = null;
+        ColumnData? modifiedBySecond = null;
+        ColumnData? concurrencyFirst = null;
+        ColumnData? concurrencySecond = null;
+        List<ColumnData>? keyConcurrencyTokens = null;
+
+        foreach (var column in columns)
+        {
+            if (column.IsKey)
+            {
+                keyBuilder.Add(column);
+                if (column.IsGenerated && generatedKey is null)
+                {
+                    generatedKey = column;
+                }
+            }
+
+            if (column.SoftDelete != SoftDeleteKind.None)
+            {
+                if (softDeleteFirst is null)
+                {
+                    softDeleteFirst = column;
+                }
+                else if (softDeleteSecond is null)
+                {
+                    softDeleteSecond = column;
+                }
+            }
+
+            if (column.IsCreatedAt)
+            {
+                if (createdAtFirst is null)
+                {
+                    createdAtFirst = column;
+                }
+                else if (createdAtSecond is null)
+                {
+                    createdAtSecond = column;
+                }
+            }
+
+            if (column.IsModifiedAt)
+            {
+                if (modifiedAtFirst is null)
+                {
+                    modifiedAtFirst = column;
+                }
+                else if (modifiedAtSecond is null)
+                {
+                    modifiedAtSecond = column;
+                }
+            }
+
+            if (column.IsCreatedBy)
+            {
+                if (createdByFirst is null)
+                {
+                    createdByFirst = column;
+                }
+                else if (createdBySecond is null)
+                {
+                    createdBySecond = column;
+                }
+            }
+
+            if (column.IsModifiedBy)
+            {
+                if (modifiedByFirst is null)
+                {
+                    modifiedByFirst = column;
+                }
+                else if (modifiedBySecond is null)
+                {
+                    modifiedBySecond = column;
+                }
+            }
+
+            if (column.IsConcurrencyToken)
+            {
+                if (concurrencyFirst is null)
+                {
+                    concurrencyFirst = column;
+                }
+                else if (concurrencySecond is null)
+                {
+                    concurrencySecond = column;
+                }
+
+                if (column.IsKey)
+                {
+                    keyConcurrencyTokens ??= new List<ColumnData>();
+                    keyConcurrencyTokens.Add(column);
+                }
+            }
+        }
+
+        var keyColumns = keyBuilder.ToImmutable();
         var isMapped = true;
 
         // A view is keyless-permitted: no key is required. (A key may still be declared to enable
@@ -58,61 +164,54 @@ internal static class EntityProcessor
             diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.EntityKeyCount, location, entitySymbol.Name));
             isMapped = false;
         }
-        else if (keyColumns.Length > 1)
+        else if (keyColumns.Length > 1 && generatedKey is not null)
         {
-            var generatedKey = keyColumns.FirstOrDefault(static k => k.IsGenerated);
-            if (generatedKey is not null)
-            {
-                diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.CompositeKeyContainsGenerated, location, entitySymbol.Name, generatedKey.PropertyName));
-                isMapped = false;
-            }
+            diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.CompositeKeyContainsGenerated, location, entitySymbol.Name, generatedKey.PropertyName));
+            isMapped = false;
         }
 
         // at most one [InquirySoftDelete] column. Columns whose type was unsupported carry
         // SoftDeleteKind.None (already reported), so they are excluded from this count.
-        var softDeleteColumns = columns.Where(static c => c.SoftDelete != SoftDeleteKind.None).ToImmutableArray();
-        if (softDeleteColumns.Length > 1)
+        if (softDeleteSecond is not null)
         {
-            diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.MultipleSoftDeleteColumns, location, entitySymbol.Name, softDeleteColumns[1].PropertyName));
+            diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.MultipleSoftDeleteColumns, location, entitySymbol.Name, softDeleteSecond.PropertyName));
         }
 
         // at most one [InquiryCreatedAt] and one [InquiryModifiedAt] (INQ050). Columns whose
         // attribute was invalid carry cleared flags (already reported), so they don't count here.
-        var createdAtColumns = columns.Where(static c => c.IsCreatedAt).ToImmutableArray();
-        if (createdAtColumns.Length > 1)
+        if (createdAtSecond is not null)
         {
-            diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.DuplicateAuditTimestamp, location, entitySymbol.Name, createdAtColumns[1].PropertyName));
+            diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.DuplicateAuditTimestamp, location, entitySymbol.Name, createdAtSecond.PropertyName));
         }
 
-        var modifiedAtColumns = columns.Where(static c => c.IsModifiedAt).ToImmutableArray();
-        if (modifiedAtColumns.Length > 1)
+        if (modifiedAtSecond is not null)
         {
-            diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.DuplicateAuditTimestamp, location, entitySymbol.Name, modifiedAtColumns[1].PropertyName));
+            diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.DuplicateAuditTimestamp, location, entitySymbol.Name, modifiedAtSecond.PropertyName));
         }
 
         // at most one [InquiryCreatedBy] and one [InquiryModifiedBy] (INQ056).
-        var createdByColumns = columns.Where(static c => c.IsCreatedBy).ToImmutableArray();
-        if (createdByColumns.Length > 1)
+        if (createdBySecond is not null)
         {
-            diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.DuplicateAuditUser, location, entitySymbol.Name, createdByColumns[1].PropertyName));
+            diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.DuplicateAuditUser, location, entitySymbol.Name, createdBySecond.PropertyName));
         }
 
-        var modifiedByColumns = columns.Where(static c => c.IsModifiedBy).ToImmutableArray();
-        if (modifiedByColumns.Length > 1)
+        if (modifiedBySecond is not null)
         {
-            diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.DuplicateAuditUser, location, entitySymbol.Name, modifiedByColumns[1].PropertyName));
+            diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.DuplicateAuditUser, location, entitySymbol.Name, modifiedBySecond.PropertyName));
         }
 
         // at most one [InquiryConcurrencyToken] (INQ028), and it must not be the key (INQ029).
-        var concurrencyTokens = columns.Where(static c => c.IsConcurrencyToken).ToImmutableArray();
-        if (concurrencyTokens.Length > 1)
+        if (concurrencySecond is not null)
         {
-            diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.MultipleConcurrencyTokens, location, entitySymbol.Name, concurrencyTokens[1].PropertyName));
+            diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.MultipleConcurrencyTokens, location, entitySymbol.Name, concurrencySecond.PropertyName));
         }
 
-        foreach (var keyToken in concurrencyTokens.Where(static c => c.IsKey))
+        if (keyConcurrencyTokens is not null)
         {
-            diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.ConcurrencyTokenIsKey, location, entitySymbol.Name, keyToken.PropertyName));
+            foreach (var keyToken in keyConcurrencyTokens)
+            {
+                diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.ConcurrencyTokenIsKey, location, entitySymbol.Name, keyToken.PropertyName));
+            }
         }
 
         var classMaterializerName = entitySymbol.Name + "InquiryEntityMaterializer";
@@ -141,8 +240,8 @@ internal static class EntityProcessor
             Location = LocationData.From(entitySymbol.Locations.FirstOrDefault()),
             Indexes = new EquatableArray<IndexData>(indexes.ToImmutableArray()),
             Checks = new EquatableArray<CheckConstraintData>(checks.ToImmutableArray()),
-            SoftDeleteColumn = softDeleteColumns.Length > 0 ? softDeleteColumns[0] : null,
-            ConcurrencyToken = concurrencyTokens.Length > 0 ? concurrencyTokens[0] : null,
+            SoftDeleteColumn = softDeleteFirst,
+            ConcurrencyToken = concurrencyFirst,
             GenerateForeignKeys = generateForeignKeys,
             GenerateDdl = generateDdl,
             IsView = isView,

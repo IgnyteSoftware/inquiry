@@ -28,6 +28,11 @@ internal readonly struct EquatableArray<T> : IEquatable<EquatableArray<T>>
     {
         var left = AsImmutableArray();
         var right = other.AsImmutableArray();
+        if (left == right)
+        {
+            return true;
+        }
+
         if (left.Length != right.Length)
         {
             return false;
