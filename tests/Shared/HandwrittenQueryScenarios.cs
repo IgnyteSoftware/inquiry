@@ -59,6 +59,37 @@ public partial class QueryItemStore : InquiryStore<QueryItem>
     public partial Task<IReadOnlyList<QueryItemSummary>> ListSinceAsync(
         [InquiryParameter(DbType = DbType.DateTime)] DateTime since,
         CancellationToken cancellationToken = default);
+
+    [InquiryQuery("SELECT name AS Name, score AS Score FROM query_item WHERE id IN (@ids) ORDER BY id")]
+    public partial Task<IReadOnlyList<QueryItemSummary>> ListByIdsAsync(
+        IReadOnlyList<int>? ids,
+        CancellationToken cancellationToken = default);
+
+    [InquiryQuery("SELECT name AS Name, score AS Score FROM query_item WHERE id IN (@ids) ORDER BY id")]
+    public partial Task<IReadOnlyList<QueryItemSummary>> ListByEnumerableIdsAsync(
+        IEnumerable<int> ids,
+        CancellationToken cancellationToken = default);
+
+    [InquiryQuery("SELECT name AS Name, score AS Score FROM query_item WHERE id NOT IN (@excluded) ORDER BY id")]
+    public partial Task<IReadOnlyList<QueryItemSummary>> ListExcludingIdsAsync(
+        IReadOnlyList<int>? excluded,
+        CancellationToken cancellationToken = default);
+
+    [InquiryQuery("SELECT name AS Name, score AS Score FROM query_item WHERE name IN (@names) ORDER BY score")]
+    public partial Task<IReadOnlyList<QueryItemSummary>> ListByNamesAsync(
+        [InquiryParameter(Length = 50)] IReadOnlyList<string>? names,
+        CancellationToken cancellationToken = default);
+
+    [InquiryQuery("SELECT name AS Name, score AS Score FROM query_item WHERE id IN (@ids) AND score >= @minScore ORDER BY id")]
+    public partial Task<IReadOnlyList<QueryItemSummary>> ListByIdsAndMinScoreAsync(
+        IReadOnlyList<int> ids,
+        int minScore,
+        CancellationToken cancellationToken = default);
+
+    [InquiryQuery("SELECT COUNT(*) FROM query_item WHERE id IN (@values) OR score IN (@values)")]
+    public partial Task<long> CountByIdOrScoreAsync(
+        IReadOnlyList<int> values,
+        CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -123,5 +154,44 @@ internal static class HandwrittenQueryScenarios
         Assert.Equal(["beta", "gamma"], since.Select(static row => row.Name));
         Assert.Equal([20, 30], since.Select(static row => row.Score));
         Assert.Empty(await store.ListSinceAsync(new DateTime(2024, 1, 4, 0, 0, 0, DateTimeKind.Unspecified)));
+    }
+
+    internal static async Task CollectionParametersFilterInAndNotInAsync(QueryItemStore store)
+    {
+        await SeedAsync(store);
+
+        // Short lists exercise scalar IN-list buckets (1, 2, 3->4); > 16 exercises the collection transport on every provider.
+        Assert.Equal(["beta"], (await store.ListByIdsAsync([2])).Select(static row => row.Name));
+        Assert.Equal(["alpha", "gamma"], (await store.ListByIdsAsync([1, 3])).Select(static row => row.Name));
+        Assert.Equal(["alpha", "beta", "gamma"], (await store.ListByIdsAsync([1, 2, 3])).Select(static row => row.Name));
+        var longIds = Enumerable.Range(1, 20).ToArray();
+        Assert.Equal(["alpha", "beta", "gamma"], (await store.ListByIdsAsync(longIds)).Select(static row => row.Name));
+
+        // Lazy IEnumerable has no non-enumerated count and always runs through the collection transport.
+        Assert.Equal(["alpha", "gamma"], (await store.ListByEnumerableIdsAsync(YieldIds())).Select(static row => row.Name));
+
+        // Empty and null collections never emit invalid IN () SQL.
+        Assert.Empty(await store.ListByIdsAsync(Array.Empty<int>()));
+        Assert.Empty(await store.ListByIdsAsync(null));
+
+        // NOT IN excludes listed rows and returns all rows for an empty or null list.
+        Assert.Equal(["beta"], (await store.ListExcludingIdsAsync([1, 3])).Select(static row => row.Name));
+        Assert.Equal(["alpha", "beta", "gamma"], (await store.ListExcludingIdsAsync(Array.Empty<int>())).Select(static row => row.Name));
+        Assert.Equal(["alpha", "beta", "gamma"], (await store.ListExcludingIdsAsync(null)).Select(static row => row.Name));
+
+        // String collection always uses the collection transport.
+        Assert.Equal(["alpha", "gamma"], (await store.ListByNamesAsync(["gamma", "alpha"])).Select(static row => row.Name));
+        Assert.Empty(await store.ListByNamesAsync(Array.Empty<string>()));
+        Assert.Empty(await store.ListByNamesAsync(null));
+
+        // Mixed collection + scalar parameter and repeated collection parameter.
+        Assert.Equal(["beta", "gamma"], (await store.ListByIdsAndMinScoreAsync([1, 2, 3], 20)).Select(static row => row.Name));
+        Assert.Equal(2L, await store.CountByIdOrScoreAsync([1, 20]));
+
+        static IEnumerable<int> YieldIds()
+        {
+            yield return 1;
+            yield return 3;
+        }
     }
 }

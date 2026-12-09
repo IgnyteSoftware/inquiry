@@ -594,6 +594,12 @@ internal sealed class OracleSqlBuilder : SqlBuilder
     public override bool UseArrayInParameters => true;
 
     protected override string RenderIn(string quotedColumn, string parameterName, DbTypeClass elementType)
+        => quotedColumn + " IN (" + RenderJsonTableSubquery(parameterName, elementType) + ")";
+
+    internal override string RenderInSubquery(IColumn column, string sqlParameterName, bool usesJson)
+        => RenderJsonTableSubquery(sqlParameterName, column.TypeClass);
+
+    private static string RenderJsonTableSubquery(string parameterName, DbTypeClass elementType)
     {
         var (colType, selectExpr) = elementType switch
         {
@@ -612,8 +618,8 @@ internal sealed class OracleSqlBuilder : SqlBuilder
             _ => ("VARCHAR2(4000)", "jt.val"),
         };
 
-        return quotedColumn + " IN (SELECT " + selectExpr + " FROM JSON_TABLE(" + parameterName
-            + ", '$[*]' COLUMNS(val " + colType + " PATH '$')) jt)";
+        return "SELECT " + selectExpr + " FROM JSON_TABLE(" + parameterName
+            + ", '$[*]' COLUMNS(val " + colType + " PATH '$')) jt";
     }
 
     public override string ArrayParameterBinderFqn => "global::Inquiry.Parameters.InquiryJsonArrayParameter";

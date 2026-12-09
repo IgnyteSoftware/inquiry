@@ -50,6 +50,12 @@ internal readonly record struct HandwrittenSqlScan(
     List<SqlBindToken> DeclaredVariables);
 
 /// <summary>
+/// A bind token that appears as the sole argument of <c>IN ( @name )</c> or <c>NOT IN ( @name )</c>,
+/// along with the span of its enclosing parentheses.
+/// </summary>
+internal readonly record struct SqlInListToken(int TokenStart, int OpenParenStart, int CloseParenEnd);
+
+/// <summary>
 /// Finds and rewrites the named parameters of <c>[InquiryQuery]</c> SQL. The scan skips string
 /// literals, quoted identifiers and comments, so text such as <c>'@x'</c> or <c>-- @x</c> is not a
 /// parameter. Names follow C# identifier characters, because each one must match a method parameter.
@@ -157,6 +163,147 @@ internal static class HandwrittenSql
 
         builder.Append(sql, copied, sql.Length - copied);
         return builder.ToString();
+    }
+
+    /// <summary>
+    /// Rewrites each token to its dialect parameter text, replacing the enclosing parentheses of any
+    /// collection parameter in an <c>IN ( @name )</c> position with <c>(subquery)</c>.
+    /// </summary>
+    public static string Rewrite(
+        string sql,
+        IReadOnlyList<SqlBindToken> tokens,
+        IReadOnlyDictionary<int, SqlInListToken> inListTokens,
+        Func<string, bool> isCollection,
+        Func<string, string> parameterText)
+    {
+        var builder = new StringBuilder(sql.Length + tokens.Count * 16);
+        var copied = 0;
+        foreach (var token in tokens)
+        {
+            if (isCollection(token.Name) && inListTokens.TryGetValue(token.Start, out var inList))
+            {
+                builder.Append(sql, copied, inList.OpenParenStart - copied);
+                builder.Append('(');
+                builder.Append(parameterText(token.Name));
+                builder.Append(')');
+                copied = inList.CloseParenEnd;
+            }
+            else
+            {
+                builder.Append(sql, copied, token.Start - copied);
+                builder.Append(parameterText(token.Name));
+                copied = token.Start + token.Length;
+            }
+        }
+
+        builder.Append(sql, copied, sql.Length - copied);
+        return builder.ToString();
+    }
+
+    private enum InListScanToken
+    {
+        None,
+        KeywordIn,
+        OpenParen,
+        Dot,
+        Other,
+    }
+
+    /// <summary>
+    /// Finds every bind token that appears as the sole non-trivia token inside <c>IN ( @name )</c>
+    /// (including <c>NOT IN ( @name )</c>), skipping comments, string literals and quoted identifiers.
+    /// Keyed by <see cref="SqlBindToken.Start"/>.
+    /// </summary>
+    public static Dictionary<int, SqlInListToken> FindInListTokens(string sql, HandwrittenSqlSyntax syntax)
+    {
+        var result = new Dictionary<int, SqlInListToken>();
+        var prev2 = InListScanToken.None;
+        var prev1 = InListScanToken.None;
+        var openParenStart = -1;
+        var i = 0;
+
+        while (i < sql.Length)
+        {
+            if (TrySkipComment(sql, i, syntax, out var afterComment))
+            {
+                i = afterComment;
+                continue;
+            }
+
+            if (TrySkipLiteralOrQuotedIdentifier(sql, i, syntax, out var afterLiteral))
+            {
+                i = afterLiteral;
+                prev2 = prev1;
+                prev1 = InListScanToken.Other;
+                continue;
+            }
+
+            var c = sql[i];
+            if (char.IsWhiteSpace(c))
+            {
+                i++;
+            }
+            else if (syntax.BindPrefixes.IndexOf(c) >= 0 && IsBindStart(sql, i, c, syntax))
+            {
+                var token = ReadBindToken(sql, i, syntax, out var end);
+                if (prev2 == InListScanToken.KeywordIn
+                    && prev1 == InListScanToken.OpenParen
+                    && TryPeekClosingParen(sql, end, syntax, out var closeParenEnd))
+                {
+                    result[token.Start] = new SqlInListToken(token.Start, openParenStart, closeParenEnd);
+                }
+
+                prev2 = prev1;
+                prev1 = InListScanToken.Other;
+                i = end;
+            }
+            else if (c == '(')
+            {
+                prev2 = prev1;
+                prev1 = InListScanToken.OpenParen;
+                openParenStart = i;
+                i++;
+            }
+            else if (c == '.')
+            {
+                prev2 = prev1;
+                prev1 = InListScanToken.Dot;
+                i++;
+            }
+            else if (IsNameStart(c))
+            {
+                var end = ReadWordEnd(sql, i, syntax);
+                var isInKeyword = prev1 != InListScanToken.Dot
+                    && !PrecededByWord(sql, i)
+                    && end - i == 2
+                    && sql[i] is 'I' or 'i'
+                    && sql[i + 1] is 'N' or 'n';
+                prev2 = prev1;
+                prev1 = isInKeyword ? InListScanToken.KeywordIn : InListScanToken.Other;
+                i = end;
+            }
+            else
+            {
+                prev2 = prev1;
+                prev1 = InListScanToken.Other;
+                i++;
+            }
+        }
+
+        return result;
+    }
+
+    private static bool TryPeekClosingParen(string sql, int index, HandwrittenSqlSyntax syntax, out int closeParenEnd)
+    {
+        var i = SkipTrivia(sql, index, syntax);
+        if (i < sql.Length && sql[i] == ')')
+        {
+            closeParenEnd = i + 1;
+            return true;
+        }
+
+        closeParenEnd = 0;
+        return false;
     }
 
     private static bool TrySkipComment(string sql, int i, HandwrittenSqlSyntax syntax, out int end)

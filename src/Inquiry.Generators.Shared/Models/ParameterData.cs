@@ -72,8 +72,14 @@ internal sealed record ParameterData(
     /// <summary>Declared length from <c>[InquiryParameter(Length = …)]</c>, or 0.</summary>
     public int DeclaredLength { get; init; }
 
+    /// <summary>Whether <c>[InquiryParameter(Length = …)]</c> was explicitly specified.</summary>
+    public bool DeclaredLengthSpecified { get; init; }
+
     /// <summary>Whether the parameter is Unicode from <c>[InquiryParameter(IsUnicode = …)]</c>. Default true.</summary>
     public bool DeclaredIsUnicode { get; init; } = true;
+
+    /// <summary>Whether <c>[InquiryParameter(IsUnicode = …)]</c> was explicitly specified.</summary>
+    public bool DeclaredIsUnicodeSpecified { get; init; }
 
     /// <summary>The <c>System.Data.DbType</c> member name from <c>[InquiryParameter(DbType = …)]</c>, or null when unset.</summary>
     public string? DeclaredDbType { get; init; }
@@ -81,8 +87,14 @@ internal sealed record ParameterData(
     /// <summary>Declared precision from <c>[InquiryParameter(Precision = …)]</c>, or 0.</summary>
     public int DeclaredPrecision { get; init; }
 
+    /// <summary>Whether <c>[InquiryParameter(Precision = …)]</c> was explicitly specified.</summary>
+    public bool DeclaredPrecisionSpecified { get; init; }
+
     /// <summary>Declared scale from <c>[InquiryParameter(Scale = …)]</c>, or 0.</summary>
     public int DeclaredScale { get; init; }
+
+    /// <summary>Whether <c>[InquiryParameter(Scale = …)]</c> was explicitly specified.</summary>
+    public bool DeclaredScaleSpecified { get; init; }
 
     /// <summary>
     /// Precomputed value expression for stored-procedure parameter binding. Includes casts for
@@ -104,6 +116,15 @@ internal sealed record ParameterData(
     /// </summary>
     public Inquiry.Generators.Abstractions.DbTypeClass? ElementDbTypeClass { get; init; }
 
+    /// <summary>The element type when the parameter is an <c>IEnumerable&lt;T&gt;</c> (other than <c>string</c>); otherwise null.</summary>
+    public TypeData? ElementType { get; init; }
+
     /// <summary>The parameter's type. <c>[InquiryQuery]</c> binds it as a column of this type.</summary>
     public TypeData? ValueType { get; init; }
+
+    /// <summary>
+    /// True when this parameter is a collection (<c>IEnumerable&lt;T&gt;</c> other than <c>string</c>
+    /// and <c>byte[]</c>) rather than a scalar value.
+    /// </summary>
+    public bool IsCollection => !IsCancellationToken && !IsBinaryType && ElementType is not null;
 }

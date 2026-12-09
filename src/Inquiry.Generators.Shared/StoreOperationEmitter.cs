@@ -31,7 +31,8 @@ internal static class StoreOperationEmitter
         string? structMatOverride = null,
         IReadOnlyDictionary<string, EntityData>? entities = null,
         IReadOnlyDictionary<string, (ProcedureTvpResolution Resolution, string FieldName)>? procedureTvpBindings = null,
-        string? storeName = null)
+        string? storeName = null,
+        ResolvedQueryPlan? queryPlan = null)
     {
         // a projection-returning select overrides the materialized result type and its struct
         // materializer; all other operations use the store's entity.
@@ -486,7 +487,7 @@ internal static class StoreOperationEmitter
                 break;
 
             case StoreOperation.Query:
-                EmitHandwrittenQuery(source, sqlBuilder, method, parameters, cancellation, baseSelectField ?? "_sqlQuery_" + method.MemberName);
+                EmitHandwrittenQuery(source, sqlBuilder, method, parameters, cancellation, baseSelectField ?? "_sqlQuery_" + method.MemberName, queryPlan);
                 break;
         }
     }
@@ -494,10 +495,19 @@ internal static class StoreOperationEmitter
     /// <summary>
     /// Emits an <c>[InquiryQuery]</c> body. Each method parameter binds as a column of its own type,
     /// so enums, unsigned values and provider date types bind as they do in generated predicates.
+    /// Collection parameters reuse the dialect's IN-list transport and optional short scalar expansion.
     /// </summary>
-    private static void EmitHandwrittenQuery(StringBuilder source, SqlBuilder sqlBuilder, StoreMethodData method, string parameters, string cancellation, string sqlField)
+    private static void EmitHandwrittenQuery(
+        StringBuilder source,
+        SqlBuilder sqlBuilder,
+        StoreMethodData method,
+        string parameters,
+        string cancellation,
+        string sqlField,
+        ResolvedQueryPlan? queryPlan)
     {
-        var state = new GeneratedCommandState(method.Parameters);
+        var hasScalarList = queryPlan?.HasScalarInList == true;
+        var state = new GeneratedCommandState(method.Parameters, includeMaxParameters: hasScalarList);
         var call = method.QueryReturn switch
         {
             QueryReturnKind.List => $"QueryListAsync<{method.QueryResultTypeFqn}, {state.Type}, {method.QueryMaterializerFqn}>",
@@ -518,6 +528,27 @@ internal static class StoreOperationEmitter
         for (var i = 0; i < method.Parameters.Count - 1; i++)
         {
             var parameter = method.Parameters[i];
+            if (queryPlan is not null && queryPlan.CollectionBindings.TryGetValue(i, out var collectionBinding))
+            {
+                var scalarList = QueryScalarListFields(method, collectionBinding);
+                var reservedAfter = (method.Parameters.Count - 2) - i;
+                source.AppendLine(CollectionBindingExpression(
+                    sqlBuilder,
+                    collectionBinding.Column,
+                    collectionBinding.SqlParameterName,
+                    state.Reference(i),
+                    isNegatedCollection: false,
+                    collectionBinding.ElementIsNullable,
+                    collectionBinding.CollectionResolution,
+                    GeneratedCommandState.MaxParametersReference,
+                    scalarList,
+                    reservedAfter,
+                    usesProviderType: true,
+                    indent: "                    ",
+                    declaredDbType: parameter.DeclaredDbType));
+                continue;
+            }
+
             var column = new ColumnData
             {
                 PropertyName = parameter.Name,
@@ -2515,6 +2546,37 @@ internal static class StoreOperationEmitter
         return new ScalarInListFields(plan, "_inNames_" + suffix, "_inBuckets_" + suffix);
     }
 
+    private static ScalarInListFields? QueryScalarListFields(StoreMethodData method, QueryCollectionBinding binding)
+    {
+        if (binding.ScalarList is not { } plan)
+        {
+            return null;
+        }
+
+        var suffix = method.MemberName + "_" + binding.MethodParameterIndex.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return new ScalarInListFields(plan, "_inNames_" + suffix, "_inBuckets_" + suffix);
+    }
+
+    internal static void AppendQueryScalarInListFields(StringBuilder source, StoreMethodData method, ResolvedQueryPlan? plan)
+    {
+        if (plan is null)
+        {
+            return;
+        }
+
+        foreach (var binding in plan.CollectionBindings.Values.OrderBy(static b => b.MethodParameterIndex))
+        {
+            if (QueryScalarListFields(method, binding) is not { } fields)
+            {
+                continue;
+            }
+
+            source.AppendLine($"    private static readonly string[] {fields.NamesField} = {{ {string.Join(", ", fields.Plan.ElementRuntimeNames.Select(static name => "\"" + GeneratorHelpers.Escape(name) + "\""))} }};");
+            source.AppendLine($"    private static readonly string[] {fields.BucketsField} = {{ {string.Join(", ", fields.Plan.BucketFragments.Select(static sql => "\"" + GeneratorHelpers.Escape(sql) + "\""))} }};");
+            source.AppendLine();
+        }
+    }
+
     /// <summary>
     /// Emits the static arrays that a short positive IN list binds from, once per binding, so the generated
     /// binder allocates no names or SQL text per call.
@@ -2565,14 +2627,16 @@ internal static class StoreOperationEmitter
         string maxParametersExpression = "Inquiry.MaxParametersPerCommand",
         ScalarInListFields? scalarList = null,
         int reservedAfter = 0,
-        bool usesProviderType = true)
+        bool usesProviderType = true,
+        string indent = "                ",
+        string? declaredDbType = null)
     {
         var name = GeneratorHelpers.Escape(sqlParameterName);
         var projected = ProjectedCollectionExpression(sqlBuilder, column, arg, elementIsNullable, isNegatedCollection);
         // Stamp the same DbType the scalar binder resolves for this column so an IN element binds with
         // the right type (e.g. DateTime2 on SQL Server, not legacy datetime). The array path leaves it
         // to the provider, which infers the element type from the typed native array.
-        var dbType = ResolveDbType(column, sqlBuilder);
+        var dbType = declaredDbType is null ? ResolveDbType(column, sqlBuilder) : sqlBuilder.MapDeclaredDbTypeExpression(declaredDbType);
         var dbTypeArg = dbType is null ? string.Empty : $", dbType: {dbType}";
         // Carry the declared Size/Precision/Scale of the IN column onto each element parameter so the
         // sp_executesql signature stays stable across value lengths (SQL Server only — same gating as the
@@ -2582,7 +2646,7 @@ internal static class StoreOperationEmitter
         var sizePrecisionArgs = BuildSizePrecisionArgs(column, sqlBuilder);
         if (isNegatedCollection)
         {
-            return $"                global::Inquiry.Parameters.InquiryInExpansion.ExpandNotIn(_c, \"{name}\", {projected}, {maxParametersExpression}{dbTypeArg}{sizePrecisionArgs});";
+            return $"{indent}global::Inquiry.Parameters.InquiryInExpansion.ExpandNotIn(_c, \"{name}\", {projected}, {maxParametersExpression}{dbTypeArg}{sizePrecisionArgs});";
         }
 
         if (sqlBuilder.UseArrayInParameters)
@@ -2596,12 +2660,12 @@ internal static class StoreOperationEmitter
                 new CollectionParameterBindingContext(resolution, "_c", name, projected));
             if (scalarList is null)
             {
-                return "                " + transport;
+                return indent + transport;
             }
 
             // Short lists bind like the scalar criterion `col = @p`, so they reuse its value and metadata emitters.
             var metadata = new StringBuilder();
-            AppendColumnParameterMetadata(metadata, column, sqlBuilder, "_p", string.Empty, predicate: true, usesProviderType);
+            AppendColumnParameterMetadata(metadata, column, sqlBuilder, "_p", string.Empty, predicate: true, usesProviderType, declaredDbType);
             var configure = metadata.ToString().Replace(Environment.NewLine, " ").Trim();
             // A reference-type converter model may still hold null elements; the transport projection guards them too.
             var convert = BuildParameterValueExpression(column, "_e", sqlBuilder,
@@ -2609,14 +2673,14 @@ internal static class StoreOperationEmitter
             var budget = reservedAfter > 0
                 ? maxParametersExpression + " - " + reservedAfter.ToString(System.Globalization.CultureInfo.InvariantCulture)
                 : maxParametersExpression;
-            var tryBind = $"                if (!global::Inquiry.Parameters.InquiryInExpansion.TryBindScalarList(_c, {arg}, {budget}, \"{GeneratorHelpers.Escape(scalarList.Plan.CollectionFragment)}\", {scalarList.BucketsField}, {scalarList.NamesField}, static _e => {convert}, static _p => {{ {configure} }}))";
+            var tryBind = $"{indent}if (!global::Inquiry.Parameters.InquiryInExpansion.TryBindScalarList(_c, {arg}, {budget}, \"{GeneratorHelpers.Escape(scalarList.Plan.CollectionFragment)}\", {scalarList.BucketsField}, {scalarList.NamesField}, static _e => {convert}, static _p => {{ {configure} }}))";
             return tryBind + Environment.NewLine
-                + "                {" + Environment.NewLine
-                + "                    " + transport + Environment.NewLine
-                + "                }";
+                + indent + "{" + Environment.NewLine
+                + indent + "    " + transport + Environment.NewLine
+                + indent + "}";
         }
 
-        return $"                global::Inquiry.Parameters.InquiryInExpansion.Expand(_c, \"{name}\", {projected}, {maxParametersExpression}{dbTypeArg}{sizePrecisionArgs});";
+        return $"{indent}global::Inquiry.Parameters.InquiryInExpansion.Expand(_c, \"{name}\", {projected}, {maxParametersExpression}{dbTypeArg}{sizePrecisionArgs});";
     }
 
     /// <summary>
@@ -3948,7 +4012,7 @@ internal static class StoreOperationEmitter
                 if (includeMaxParameters)
                 {
                     types.Add("int MaxParameters");
-                    values.Add("MaxParameters: Inquiry.MaxParametersPerCommand");
+                    values.Add("MaxParameters: this.Inquiry.MaxParametersPerCommand");
                 }
                 if (includeNow)
                 {

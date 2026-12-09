@@ -107,6 +107,10 @@ internal sealed class PostgreSqlSqlBuilder : SqlBuilder
     protected override string RenderIn(string quotedColumn, string parameterName, DbTypeClass elementType)
         => quotedColumn + " = ANY(" + parameterName + ")";
 
+    // Placing unnest in FROM (instead of the target list) lets PostgreSQL pull the IN subquery into a semi/anti join.
+    internal override string RenderInSubquery(IColumn column, string sqlParameterName, bool usesJson)
+        => "SELECT * FROM unnest(" + sqlParameterName + ")";
+
     public override string BuildInsertSql(SqlBuildContext context)
     {
         if (context.InsertableColumns.Count == 0)

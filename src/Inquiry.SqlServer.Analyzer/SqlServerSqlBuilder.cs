@@ -83,9 +83,14 @@ internal sealed class SqlServerSqlBuilder : SqlBuilder
     // The WITH clause types each element as the column's own SQL type, so the column's collation and type rules apply.
     protected override string RenderInCollection(SqlPredicate predicate, string column)
         => predicate.UsesJsonCollection
-            ? column + " IN (SELECT [value] FROM OPENJSON(" + ParameterName(predicate.ParameterName!) + ") WITH ([value] "
-                + SqlServerTvpResolver.JsonElementDdl(predicate.Column) + " '$'))"
+            ? column + " IN (" + RenderInSubquery(predicate.Column, ParameterName(predicate.ParameterName!), usesJson: true) + ")"
             : base.RenderInCollection(predicate, column);
+
+    internal override string RenderInSubquery(IColumn column, string sqlParameterName, bool usesJson)
+        => usesJson
+            ? "SELECT [value] FROM OPENJSON(" + sqlParameterName + ") WITH ([value] "
+                + SqlServerTvpResolver.JsonElementDdl(column) + " '$')"
+            : "SELECT [Value] FROM " + sqlParameterName;
 
     /// <inheritdoc />
     public override string ArrayParameterBinderFqn => "global::Inquiry.SqlServer.Parameters.InquiryTvpParameter";

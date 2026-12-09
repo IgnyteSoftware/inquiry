@@ -87,10 +87,12 @@ method, replace each placeholder with `@name` and declare a parameter of that na
   PostgreSQL `value::int` stay as written. An `@` or `$` right after a letter, a digit or a closing
   identifier quote is not a parameter either, so an Oracle `table@link` or `"Order Details"@link`
   stays as written. A `:` starts a parameter even right after a word, as in SQLite `SELECT:id`.
-- Parameters are scalar values: numbers, strings, `bool`, `Guid`, dates and times, `byte[]` and enums.
-  `[InquiryParameter(Length = …, Precision = …, Scale = …, IsUnicode = …)]` sets the parameter metadata,
-  and `DbType` sets the [parameter type](#parameter-types-and-datetime-columns).
-  Collections are not supported.
+- Parameters are scalar values — numbers, strings, `bool`, `Guid`, dates and times, `byte[]` and
+  enums — or collections (`IEnumerable<T>`, `IReadOnlyList<T>`, `T[]`, `List<T>`, `HashSet<T>`, …)
+  of those scalar types used in `IN (@name)` or `NOT IN (@name)`.
+  `[InquiryParameter(Length = …, Precision = …, Scale = …, IsUnicode = …)]` sets the parameter or
+  element metadata, and `DbType` sets the [parameter type](#parameter-types-and-datetime-columns).
+  Complex objects and nested collections are not supported.
 - The trailing `CancellationToken` is required and is not a SQL parameter.
 
 Write parameters with `@` on every dialect. The generated command uses the dialect's own form.
@@ -153,6 +155,47 @@ Only SQL Server has separate `datetime` and `datetime2` parameter types. On the 
 `DbType.DateTime` and `DbType.DateTime2` bind the same type, the one a `DateTime` parameter binds
 without the setting. A provider can also bind several `DbType` values as one type, and SQLite
 does not use the value.
+
+### Collection parameters
+
+A parameter whose type implements `IEnumerable<T>` (other than `string` and `byte[]`, which bind as
+scalars) can filter an `IN` or `NOT IN` predicate when `T` is a supported scalar type:
+
+```csharp
+[InquiryQuery("""
+    SELECT [TMemberKey] AS MemberKey, COUNT(*) AS Visits
+    FROM [Activity]
+    WHERE [TMemberKey] IN (@memberKeys)
+    GROUP BY [TMemberKey]
+    """)]
+public partial Task<IReadOnlyList<ActivitySummaryRow>> SummaryForMembersAsync(
+    IReadOnlyList<int> memberKeys,
+    CancellationToken cancellationToken = default);
+```
+
+- Every reference to a collection parameter in the SQL must appear as the sole argument of
+  `IN (@name)` or `NOT IN (@name)` (whitespace and comments inside the parentheses are allowed).
+  Using a collection parameter anywhere else — such as `= @name` or `IN (@name, 1)` — is build error
+  `INQ123`. A collection parameter can appear in more than one `IN` / `NOT IN` predicate in the same
+  query.
+- The generator rewrites `(@name)` to the active provider's IN-list subquery at compile time:
+  - **SQL Server**: `(SELECT [Value] FROM @name)` with a generated table-valued parameter by default
+    (included in `InquiryGeneratedSchema.ProviderArtifactsDdl`), or
+    `(SELECT [value] FROM OPENJSON(@name) WITH ([value] <type> '$'))` when the assembly declares
+    `[assembly: SqlServerInListBinding(InListBinding.Json)]` (no table type required).
+  - **PostgreSQL**: `(SELECT * FROM unnest(@name))` bound as a native array parameter.
+  - **SQLite**: `(SELECT value FROM json_each(@name))` (with `unhex(value)` for `byte[]` elements)
+    bound as a JSON array parameter.
+  - **MySQL / MariaDB**: `(SELECT jt.val FROM JSON_TABLE(@name, '$[*]' COLUMNS(val <type> PATH '$')) jt)`.
+  - **Oracle**: `(SELECT jt.val FROM JSON_TABLE(:name, '$[*]' COLUMNS(val <type> PATH '$')) jt)`.
+- Short integer lists on providers that enable scalar IN-list expansion (SQL Server, SQLite, MySQL,
+  MariaDB and Oracle) bind as power-of-two scalar parameter buckets (`IN (@ids_in0, @ids_in1)`),
+  falling back to the collection transport for longer lists, lazy sequences or empty collections.
+- An empty or `null` collection binds an empty table/array/JSON list, never invalid `IN ()` syntax:
+  `IN (@ids)` matches no rows, and `NOT IN (@ids)` matches every row.
+- `[InquiryParameter]` facets (`Length`, `Precision`, `Scale`, `IsUnicode`, `DbType`) apply to the
+  element type (for example, `VARCHAR(50)` or `DATETIME` for SQL Server TVP / `OPENJSON` elements).
+  Invalid facets or incompatible element types report `INQ123`.
 
 ## Return types
 

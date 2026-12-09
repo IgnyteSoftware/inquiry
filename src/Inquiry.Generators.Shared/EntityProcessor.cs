@@ -1081,7 +1081,7 @@ internal static class EntityProcessor
     private static bool HasNamedArgument(AttributeData? attribute, string name)
         => attribute?.NamedArguments.Any(pair => pair.Key == name) == true;
 
-    private static string SpecialTypeDisplayName(SpecialType type) => type switch
+    internal static string SpecialTypeDisplayName(SpecialType type) => type switch
     {
         SpecialType.System_SByte => "global::System.SByte",
         SpecialType.System_Byte => "global::System.Byte",

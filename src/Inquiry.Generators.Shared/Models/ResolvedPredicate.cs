@@ -132,3 +132,57 @@ internal sealed class ResolvedPredicatePlan
     /// <summary>For an offset-paged select, the logical bind name of the limit. Null otherwise.</summary>
     public string? LimitParameterName { get; init; }
 }
+
+/// <summary>
+/// One resolved collection parameter of an <c>[InquiryQuery]</c> store method. Emit-time only —
+/// never part of the cached model.
+/// </summary>
+internal sealed class QueryCollectionBinding
+{
+    public QueryCollectionBinding(
+        int methodParameterIndex,
+        string parameterName,
+        string sqlParameterName,
+        ColumnData column,
+        bool elementIsNullable,
+        bool usesJsonCollection,
+        string subquerySql)
+    {
+        MethodParameterIndex = methodParameterIndex;
+        ParameterName = parameterName;
+        SqlParameterName = sqlParameterName;
+        Column = column;
+        ElementIsNullable = elementIsNullable;
+        UsesJsonCollection = usesJsonCollection;
+        SubquerySql = subquerySql;
+    }
+
+    public int MethodParameterIndex { get; }
+    public string ParameterName { get; }
+    public string SqlParameterName { get; }
+    public ColumnData Column { get; }
+    public bool ElementIsNullable { get; }
+    public bool UsesJsonCollection { get; }
+    public string SubquerySql { get; }
+    public CollectionParameterResolution? CollectionResolution { get; set; }
+    public ScalarInListPlan? ScalarList { get; set; }
+}
+
+/// <summary>
+/// Resolved SQL text and collection parameter bindings for an <c>[InquiryQuery]</c> method that
+/// declares one or more collection parameters.
+/// </summary>
+internal sealed class ResolvedQueryPlan
+{
+    public ResolvedQueryPlan(
+        string rewrittenSql,
+        IReadOnlyDictionary<int, QueryCollectionBinding> collectionBindings)
+    {
+        RewrittenSql = rewrittenSql;
+        CollectionBindings = collectionBindings;
+    }
+
+    public string RewrittenSql { get; }
+    public IReadOnlyDictionary<int, QueryCollectionBinding> CollectionBindings { get; }
+    public bool HasScalarInList => CollectionBindings.Values.Any(static binding => binding.ScalarList is not null);
+}

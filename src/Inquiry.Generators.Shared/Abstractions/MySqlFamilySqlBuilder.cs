@@ -28,6 +28,12 @@ public abstract class MySqlFamilySqlBuilder : SqlBuilder
     public override string ArrayParameterBinderFqn => "global::Inquiry.Parameters.InquiryJsonArrayParameter";
 
     protected override string RenderIn(string quotedColumn, string parameterName, DbTypeClass elementType)
+        => quotedColumn + " IN (" + RenderJsonTableSubquery(parameterName, elementType) + ")";
+
+    internal override string RenderInSubquery(IColumn column, string sqlParameterName, bool usesJson)
+        => RenderJsonTableSubquery(sqlParameterName, column.TypeClass);
+
+    private static string RenderJsonTableSubquery(string parameterName, DbTypeClass elementType)
     {
         var (columnType, valueExpression) = elementType switch
         {
@@ -48,8 +54,8 @@ public abstract class MySqlFamilySqlBuilder : SqlBuilder
             _ => ("LONGTEXT", "jt.val"),
         };
 
-        return quotedColumn + " IN (SELECT " + valueExpression + " FROM JSON_TABLE(" + parameterName
-            + ", '$[*]' COLUMNS(val " + columnType + " PATH '$')) jt)";
+        return "SELECT " + valueExpression + " FROM JSON_TABLE(" + parameterName
+            + ", '$[*]' COLUMNS(val " + columnType + " PATH '$')) jt";
     }
 
     public override string QuoteIdentifier(string identifier)

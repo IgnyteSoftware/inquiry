@@ -104,6 +104,14 @@ public sealed class HandwrittenQueryIntegrationTests
         await HandwrittenQueryScenarios.DeclaredDbTypeReturnsMatchingRowsAsync(harness.GetRequiredService<QueryItemStore>());
     }
 
+    [SkippableFact]
+    public async Task CollectionParametersFilterInAndNotIn()
+    {
+        Skip.IfNot(_fixture.IsAvailable, _fixture.SkipReason);
+        await using var harness = await SqlServerTestHarness.CreateFromDdlAsync(_fixture.AdminConnectionString, Ddl, "query");
+        await HandwrittenQueryScenarios.CollectionParametersFilterInAndNotInAsync(harness.GetRequiredService<QueryItemStore>());
+    }
+
     // #637: a DATETIME column holds .003 as 1/300 s, so a datetime2 parameter of .003 does not equal it.
     [SkippableFact]
     public async Task DeclaredDbTypeBindsADateTimeParameterAsDatetime()
