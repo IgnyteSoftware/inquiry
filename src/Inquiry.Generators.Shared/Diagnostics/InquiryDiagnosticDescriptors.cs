@@ -1186,7 +1186,7 @@ internal static class InquiryDiagnosticDescriptors
 
     public static readonly DiagnosticDescriptor QueryInvalid = new(
         "INQ123", "InquiryQuery method is invalid",
-        "Store method '{0}' has an invalid [InquiryQuery]: {1}",
+        "Store method '{0}' has an invalid {1}: {2}",
         "Inquiry", DiagnosticSeverity.Error, isEnabledByDefault: true,
         helpLinkUri: "https://ignytesoftware.github.io/inquiry/articles/diagnostics.html#inq123");
 

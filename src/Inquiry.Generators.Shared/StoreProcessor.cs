@@ -530,9 +530,15 @@ internal static class StoreProcessor
 
             if (queryError is not null)
             {
-                diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.QueryInvalid, location, method.Name, queryError));
+                diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.QueryInvalid, location, method.Name, "[InquiryQuery]", queryError));
                 return null;
             }
+        }
+
+        if (operation == StoreOperation.StoredProcedure && FindInvalidDeclaredDbType(parameters) is { } procedureDbTypeError)
+        {
+            diagnostics.Add(DiagnosticData.Create(InquiryDiagnosticDescriptors.QueryInvalid, location, method.Name, "[InquiryStoredProcedure]", procedureDbTypeError));
+            return null;
         }
 
         string? procInOutParameterName = null;
@@ -803,14 +809,34 @@ internal static class StoreProcessor
                 return $"parameter '{parameter.Name}' has type '{parameter.TypeDisplay}', which is not a scalar type Inquiry can bind. Collections and other complex types are not supported; use IInquiry for dynamic SQL.";
             }
 
-            if (parameter.DeclaredDbType is { } declaredDbType && !DbTypeMapper.CanBindAs(parameter.ValueType!, declaredDbType))
+            if (FindInvalidDeclaredDbType(parameter) is { } dbTypeError)
             {
-                return $"parameter '{parameter.Name}' has type '{parameter.TypeDisplay}', which cannot bind as DbType.{declaredDbType}. Remove DbType, or set one that the parameter type converts to.";
+                return dbTypeError;
             }
         }
 
         return null;
     }
+
+    private static string? FindInvalidDeclaredDbType(ImmutableArray<ParameterData> parameters)
+    {
+        for (var i = 0; i < parameters.Length; i++)
+        {
+            var parameter = parameters[i];
+            if (!parameter.IsCancellationToken && FindInvalidDeclaredDbType(parameter) is { } error)
+            {
+                return error;
+            }
+        }
+
+        return null;
+    }
+
+    private static string? FindInvalidDeclaredDbType(ParameterData parameter)
+        => parameter.DeclaredDbType is { } declaredDbType &&
+           (parameter.ValueType is null || !DbTypeMapper.CanBindAs(parameter.ValueType, declaredDbType))
+            ? $"parameter '{parameter.Name}' has type '{parameter.TypeDisplay}', which cannot bind as DbType.{declaredDbType}. Remove DbType, or set one that the parameter type converts to."
+            : null;
 
     private static StoreOperation InferMutationMode(
         IMethodSymbol method,
@@ -3456,7 +3482,7 @@ internal static class StoreProcessor
 
         void Report(string reason)
         {
-            context.ReportDiagnostic(Diagnostic.Create(InquiryDiagnosticDescriptors.QueryInvalid, method.Location?.ToLocation(), method.Name, reason));
+            context.ReportDiagnostic(Diagnostic.Create(InquiryDiagnosticDescriptors.QueryInvalid, method.Location?.ToLocation(), method.Name, "[InquiryQuery]", reason));
             valid = false;
         }
 
