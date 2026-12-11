@@ -368,11 +368,6 @@
         "resolved": "6.6.0",
         "contentHash": "0P5SWSs7d2lhYzCQprw/ZxcqWnctypXwoyQc0ecaQm6Hs3jGijXTjxJpe5Sj6NO+MEsVoimP2jIDOD/4dWb/6g=="
       },
-      "Microsoft.Bcl.Cryptography": {
-        "type": "Transitive",
-        "resolved": "10.0.15",
-        "contentHash": "hJw6ERV3MBPjI/nhGPAUQMLBhc0xu2UPxcUuKPgrhsGiV0uKEcZknXICvo14PL+v37U9SdZFCUYo19qbkvLg3A=="
-      },
       "Microsoft.Build": {
         "type": "Transitive",
         "resolved": "17.7.2",
@@ -884,6 +879,12 @@
         "dependencies": {
           "JsonPointer.Net": "7.1.0"
         }
+      },
+      "Microsoft.Bcl.Cryptography": {
+        "type": "CentralTransitive",
+        "requested": "[10.0.16, )",
+        "resolved": "10.0.16",
+        "contentHash": "RwBTKBhOWE9vu8iX9RQPoEooRSaBwGdQMK+fRRjzan21cmjstnitC5d31xmxzdtXnpxXSFVhw1GZFOIo7NTHkA=="
       },
       "Microsoft.Build.Tasks.Core": {
         "type": "CentralTransitive",
@@ -1457,11 +1458,6 @@
         "resolved": "6.6.0",
         "contentHash": "0P5SWSs7d2lhYzCQprw/ZxcqWnctypXwoyQc0ecaQm6Hs3jGijXTjxJpe5Sj6NO+MEsVoimP2jIDOD/4dWb/6g=="
       },
-      "Microsoft.Bcl.Cryptography": {
-        "type": "Transitive",
-        "resolved": "10.0.15",
-        "contentHash": "hJw6ERV3MBPjI/nhGPAUQMLBhc0xu2UPxcUuKPgrhsGiV0uKEcZknXICvo14PL+v37U9SdZFCUYo19qbkvLg3A=="
-      },
       "Microsoft.Build": {
         "type": "Transitive",
         "resolved": "17.7.2",
@@ -1891,6 +1887,12 @@
         "dependencies": {
           "JsonPointer.Net": "7.1.0"
         }
+      },
+      "Microsoft.Bcl.Cryptography": {
+        "type": "CentralTransitive",
+        "requested": "[10.0.16, )",
+        "resolved": "10.0.16",
+        "contentHash": "RwBTKBhOWE9vu8iX9RQPoEooRSaBwGdQMK+fRRjzan21cmjstnitC5d31xmxzdtXnpxXSFVhw1GZFOIo7NTHkA=="
       },
       "Microsoft.Build.Tasks.Core": {
         "type": "CentralTransitive",
