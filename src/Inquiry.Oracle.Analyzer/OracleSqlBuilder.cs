@@ -61,8 +61,9 @@ internal sealed class OracleSqlBuilder : SqlBuilder
     public override IdentifierComparison ForeignKeyConstraintNameComparison => IdentifierComparison.OrdinalIgnoreCase;
     public override string DialectName => "Oracle";
     public override string ProviderId => "oracle";
-    // Measured for #509: scalar parameters beat JSON_TABLE up to 32 values; JSON_TABLE wins at large lists.
-    public override int ScalarInListMaxLength => 32;
+    // Measured for #563: scalar parameters beat JSON_TABLE cleanly through 128 values; 256 nears parity.
+    // Strings keep JSON_TABLE (#562): VARCHAR2(4000) NULL ON ERROR diverges on >4000-byte UTF-8 values.
+    public override int ScalarInListMaxLength => 128;
     // Oracle requires DEFAULT before inline constraints such as NOT NULL.
     protected override bool DefaultExpressionPrecedesInlineConstraints => true;
     // Legal unquoted names fold to uppercase; names which require quotes retain exact identity.

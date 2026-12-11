@@ -159,6 +159,95 @@ numeric partners with unchecked, bit-preserving casts. SQL Server uses `byte`/`T
 PostgreSQL uses `short[]` with values `0..255` because Npgsql reserves `byte[]` for scalar `bytea`.
 Both use `short`, `int`, and `long` for `ushort`, `uint`, and `ulong`.
 
+## Calibrating batch strategies
+
+The shipped batch defaults (such as SQL Server's 250-row adaptive insert threshold, MySQL/MariaDB's
+derived-table update selector, and `MaxBatchSize = 1000`) come from benchmark sweeps on reference
+hardware. Real deployments vary in network round-trip latency, database edition, storage IOPS, and
+table width, so Inquiry provides an opt-in offline calibration command (`InquiryBatchCalibrator`).
+
+### When calibration helps
+
+Consider calibrating when:
+
+- Your database runs over higher network latency (for example cross-AZ or cloud-managed instances),
+  where set-based commands or `DbBatch` pay off at smaller or larger chunk sizes than on localhost.
+- Your hot batch writes target unusually wide or narrow tables.
+- You want evidence-backed chunk bounds and execution modes committed alongside your deployment config.
+
+Skip calibration for low-volume writes or when the shipped defaults already meet your latency budget.
+Selection stays fixed at run time — Inquiry never changes strategies from production timings.
+
+### Running calibration
+
+Run calibration once offline against a non-production database (or a maintenance window on the target
+environment with `CREATE TABLE` / `DROP TABLE` privileges). Inquiry creates a temporary scratch table
+(`inquiry_cal_<id>`) for each representative column count, measures every strategy available to the
+registered provider inside rolled-back transactions, and drops the scratch table in a `finally` block
+(retrying on a fresh connection if the session broke):
+
+```csharp
+var calibration = await inquiry.CalibrateBatchStrategiesToFileAsync(
+    outputPath: "inquiry-batch-calibration.json",
+    options: new InquiryBatchCalibrationOptions
+    {
+        ColumnCounts = [2, 10],
+        RowCounts = [10, 50, 100, 250],
+    },
+    cancellationToken);
+```
+
+You can also call `InquiryBatchCalibrator.CalibrateToFileAsync(connectionFactory, outputPath, options)`
+directly from a one-off console command or administrative endpoint.
+
+### Reviewing the configuration file
+
+The output is a reviewable, versioned UTF-8 JSON file (`schemaVersion: 1`) containing both the
+selected constants and the median timings that produced them:
+
+```json
+{
+  "schemaVersion": 1,
+  "provider": "sqlserver",
+  "calibratedAtUtc": "2026-12-11T01:30:00.0000000+00:00",
+  "insertMaxBatchSize": 100,
+  "setBasedInsertThreshold": 101,
+  "rowExecutionMode": "DbBatch",
+  "measurements": [
+    {
+      "operation": "insert",
+      "strategy": "multi-row-values",
+      "columnCount": 2,
+      "rowCount": 100,
+      "medianMilliseconds": 1.42
+    }
+  ]
+}
+```
+
+Review the `measurements` array before deploying: verify that `provider` matches your target engine,
+that any emitted `insertMaxBatchSize` or `updateMaxBatchSize` fits your memory and transaction-log
+budgets (chunk caps are emitted only when an interior sampled size beats the top of the sampled range,
+and at run time they never exceed `InquiryOptions.MaxBatchSize`), and that `setBasedInsertThreshold`
+or `setBasedUpdateMinRows`/`setBasedUpdateMaxRows` reflect a clear crossover rather than single-run
+noise. Any constant omitted or set to `null` falls back to the shipped default.
+
+### Applying at startup and reverting
+
+Load the file during service registration. `UseBatchCalibrationFile` validates the JSON schema and
+value bounds immediately at registration, and Inquiry validates provider and execution-mode
+compatibility once against the registered connection factory when the pipeline is first created:
+
+```csharp
+services
+    .AddInquiry(options => options.UseBatchCalibrationFile("inquiry-batch-calibration.json"))
+    .AddInquirySqlServer(connectionString);
+```
+
+Pass `optional: true` to fall back to shipped defaults when the file is absent. To **revert** to the
+shipped defaults at any time, remove the `UseBatchCalibrationFile` call (or set
+`options.BatchCalibration = null` / delete the optional file) and restart the application.
+
 `IInquiry.ExecuteBatchAsync` is also public for repeated-statement workloads. The built-in
 `DefaultInquiry` routes that overload through its bounded, implicit-transaction row-command pipeline.
 Passing a null item collection directly to this overload throws `ArgumentNullException`.

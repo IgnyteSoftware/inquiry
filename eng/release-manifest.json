@@ -258,6 +258,7 @@
       "dependencies": {
         "Ignyte.Inquiry.Aspire": "[1.0.0]",
         "Ignyte.Inquiry.SqlServer": "[1.0.0]",
+        "Microsoft.Bcl.Cryptography": "10.0.16",
         "Microsoft.Data.SqlClient": "8.0.0",
         "Microsoft.Extensions.Configuration": "10.0.15",
         "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
@@ -386,6 +387,7 @@
       "project": "src/Inquiry.SqlServer/Inquiry.SqlServer.csproj",
       "dependencies": {
         "Ignyte.Inquiry": "[1.0.0]",
+        "Microsoft.Bcl.Cryptography": "10.0.16",
         "Microsoft.Data.SqlClient": "8.0.0",
         "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
         "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15",
@@ -555,6 +557,7 @@
       "project": "src/Inquiry.Testing/Inquiry.Testing.csproj",
       "dependencies": {
         "Ignyte.Inquiry": "[1.0.0]",
+        "Microsoft.Bcl.Cryptography": "10.0.16",
         "Microsoft.Data.SqlClient": "8.0.0",
         "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
         "Microsoft.Extensions.DependencyInjection": "10.0.15",

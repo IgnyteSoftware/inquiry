@@ -142,15 +142,96 @@ internal static class SmallInListScenarios
     }
 
     /// <summary>
-    /// A short string list keeps the collection transport, because each transport converts a string to its own
-    /// SQL type, width and collation. Short and long lists therefore return the same rows, including values that
-    /// differ only in case or trailing spaces.
+    /// On providers whose live string parity is proven (#562: SQLite and MariaDB), short string lists bind
+    /// padded scalar buckets and longer lists use the collection transport. Both paths return the same rows
+    /// across exact, case-variant, trailing-space, empty, declared-width overflow and oversized (>4000-char)
+    /// values.
+    /// </summary>
+    internal static async Task ShortStringListsBindScalarBucketsAndMatchTransportAsync(SmallInItemStore store, RecordingCommandInterceptor recorder, int scalarLimit, string transportMarker)
+    {
+        await SeedAsync(store);
+        await store.InsertAsync(new SmallInItem { Id = 6, CategoryId = 3, Code = "12345678901234567890" });
+        await store.InsertAsync(new SmallInItem { Id = 7, CategoryId = 3, Code = "" });
+        await store.InsertAsync(new SmallInItem { Id = 8, CategoryId = 3, Code = "alpha " });
+
+        var cases = new List<string>[]
+        {
+            ["alpha"],
+            ["ALPHA", "beta"],
+            ["gamma ", "Delta"],
+            ["alpha "],
+            [""],
+            ["12345678901234567890"],
+            ["12345678901234567890EXTRA"],
+            [new string('x', 4001)],
+            ["missing"],
+        };
+
+        foreach (var codes in cases)
+        {
+            recorder.Clear();
+            var shortIds = (await store.InCodesAsync(codes)).Select(static row => row.Id).ToList();
+            var shortCommand = Assert.Single(recorder.Commands);
+            Assert.DoesNotContain(transportMarker, shortCommand.CommandText, StringComparison.Ordinal);
+            Assert.Equal((int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)codes.Count), shortCommand.Parameters.Count);
+
+            recorder.Clear();
+            var longIds = (await store.InCodesAsync(WithFillerCodes(codes, scalarLimit + 1))).Select(static row => row.Id).ToList();
+            var longCommand = Assert.Single(recorder.Commands);
+            Assert.Contains(transportMarker, longCommand.CommandText, StringComparison.Ordinal);
+            Assert.Single(longCommand.Parameters);
+
+            Assert.Equal(longIds, shortIds);
+        }
+
+        var texts = new HashSet<string>(StringComparer.Ordinal);
+        for (var length = 1; length <= scalarLimit + 1; length++)
+        {
+            recorder.Clear();
+            var rows = await store.InCodesAsync(WithFillerCodes(["alpha"], length));
+            Assert.Contains(1, rows.Select(static row => row.Id));
+            var command = Assert.Single(recorder.Commands);
+            if (length <= scalarLimit)
+            {
+                Assert.DoesNotContain(transportMarker, command.CommandText, StringComparison.Ordinal);
+                Assert.Equal((int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)length), command.Parameters.Count);
+                texts.Add(command.CommandText);
+            }
+            else
+            {
+                Assert.Contains(transportMarker, command.CommandText, StringComparison.Ordinal);
+                Assert.Single(command.Parameters);
+            }
+        }
+
+        Assert.Equal(System.Numerics.BitOperations.Log2((uint)scalarLimit) + 1, texts.Count);
+    }
+
+    /// <summary>
+    /// On providers where string scalar binding diverges from the collection transport (#562: SQL Server,
+    /// MySQL and Oracle — plus PostgreSQL which keeps arrays for all lists), short string lists keep the
+    /// transport. Short and long lists therefore return the same rows across case, trailing spaces, width
+    /// overflow and oversized (>4000-char) values.
     /// </summary>
     internal static async Task ShortStringListsKeepTheTransportAsync(SmallInItemStore store, RecordingCommandInterceptor recorder, int scalarLimit, string transportMarker)
     {
         await SeedAsync(store);
+        await store.InsertAsync(new SmallInItem { Id = 6, CategoryId = 3, Code = "12345678901234567890" });
+        await store.InsertAsync(new SmallInItem { Id = 7, CategoryId = 3, Code = "alpha " });
 
-        foreach (var codes in new[] { new List<string> { "alpha" }, ["ALPHA", "beta"], ["gamma ", "Delta"], ["missing"] })
+        var cases = new List<string>[]
+        {
+            ["alpha"],
+            ["ALPHA", "beta"],
+            ["gamma ", "Delta"],
+            ["alpha "],
+            ["12345678901234567890"],
+            ["12345678901234567890EXTRA"],
+            [new string('x', 4001)],
+            ["missing"],
+        };
+
+        foreach (var codes in cases)
         {
             recorder.Clear();
             var shortIds = (await store.InCodesAsync(codes)).Select(static row => row.Id).ToList();
@@ -162,7 +243,7 @@ internal static class SmallInListScenarios
             Assert.Equal(longIds, shortIds);
         }
 
-        Assert.Equal([1], (await store.InCodesAsync(["alpha"])).Select(static row => row.Id));
+        Assert.Contains(1, (await store.InCodesAsync(["alpha"])).Select(static row => row.Id));
     }
 
     /// <summary>

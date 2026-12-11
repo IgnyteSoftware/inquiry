@@ -759,9 +759,9 @@ public sealed partial class InquiryGeneratorTests
         Assert.DoesNotContain(":ids", sqlLine);
         Assert.Contains("global::Inquiry.Parameters.InquiryJsonArrayParameter.Bind(_c, \":iq1$idsxxx$", text);
 
-        // Oracle scalar IN-list threshold is 32.
+        // Oracle scalar IN-list threshold is 128 (#563).
         var namesLine = Assert.Single(text.Split('\n'), static line => line.Contains("_inNames_CountAsync_0 =", StringComparison.Ordinal));
-        Assert.Equal(32, namesLine.Split("iq1$idsin", StringSplitOptions.None).Length - 1);
+        Assert.Equal(128, namesLine.Split("iq1$idsin", StringSplitOptions.None).Length - 1);
     }
 
     [Fact]

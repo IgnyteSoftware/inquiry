@@ -13,8 +13,8 @@ namespace Inquiry.SqlServer.Tests;
 [Collection(SqlServerCollection.Name)]
 public sealed class SmallInListIntegrationTests
 {
-    // Matches the dialect's ScalarInListMaxLength.
-    private const int ScalarLimit = 16;
+    // Matches the dialect's ScalarInListMaxLength for TVP binding (#563).
+    private const int ScalarLimit = 128;
     private const string TransportMarker = "SELECT [Value] FROM";
     private const string Ddl = "CREATE TABLE SmallInItem (Id INT PRIMARY KEY, CategoryId INT NULL, Code NVARCHAR(20) NULL)";
 

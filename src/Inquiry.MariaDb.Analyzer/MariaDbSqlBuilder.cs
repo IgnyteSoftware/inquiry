@@ -24,8 +24,11 @@ internal sealed class MariaDbSqlBuilder : MySqlFamilySqlBuilder
     }
     public override string DialectName => "MariaDb";
     public override string ProviderId => "mariadb";
-    // Measured for #509: scalar parameters beat JSON_TABLE up to 8-10 values; 16 was too close to call.
+    // Measured for #509/#562: scalar parameters beat JSON_TABLE up to 8 values and match MariaDB string collation/padding rules.
     public override int ScalarInListMaxLength => 8;
+
+    public override bool CanBindInListAsScalars(IColumn column)
+        => base.CanBindInListAsScalars(column) || IsStringProviderType(column);
 
     public override CyclicForeignKeyStrategy CyclicForeignKeyStrategy => CyclicForeignKeyStrategy.AlterTable;
     public override bool SupportsCheckConstraints => true;

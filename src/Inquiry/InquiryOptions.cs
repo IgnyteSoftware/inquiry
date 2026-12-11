@@ -1,3 +1,5 @@
+using Inquiry.Batching;
+
 namespace Inquiry;
 
 /// <summary>
@@ -18,6 +20,7 @@ public sealed class InquiryOptions
     private TimeSpan? _defaultCommandTimeout;
     private int _maxBatchSize = DefaultMaxBatchSize;
     private int _maxParametersPerCommand = DefaultMaxParametersPerCommand;
+    private InquiryBatchCalibration? _batchCalibration;
 
     /// <summary>
     /// Gets or sets the command timeout applied to every command Inquiry executes, unless an
@@ -97,5 +100,37 @@ public sealed class InquiryOptions
 
             _maxBatchSize = value;
         }
+    }
+
+    /// <summary>
+    /// Gets or sets offline-calibrated batch strategy constants produced by
+    /// <see cref="InquiryBatchCalibrator"/>. When <see langword="null"/>, Inquiry's shipped
+    /// provider defaults apply unchanged.
+    /// </summary>
+    public InquiryBatchCalibration? BatchCalibration
+    {
+        get => _batchCalibration;
+        set
+        {
+            value?.Validate();
+            _batchCalibration = value;
+        }
+    }
+
+    /// <summary>
+    /// Loads and validates a reviewable JSON batch calibration file from <paramref name="path"/>
+    /// and applies it to <see cref="BatchCalibration"/>. When <paramref name="optional"/> is
+    /// <see langword="true"/> and the file does not exist, the shipped provider defaults remain active.
+    /// </summary>
+    public InquiryOptions UseBatchCalibrationFile(string path, bool optional = false)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        if (optional && !File.Exists(path))
+        {
+            return this;
+        }
+
+        BatchCalibration = InquiryBatchCalibration.Load(path);
+        return this;
     }
 }

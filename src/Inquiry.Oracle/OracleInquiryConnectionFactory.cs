@@ -1,5 +1,6 @@
 using System.Data.Common;
 using System.Text;
+using Inquiry.Batching;
 using Inquiry.Commands;
 using Inquiry.Connections;
 using Inquiry.Oracle.Shared;
@@ -10,7 +11,7 @@ namespace Inquiry.Oracle;
 /// <summary>
 /// Opens Oracle connections for the Inquiry request pipeline.
 /// </summary>
-internal sealed class OracleInquiryConnectionFactory : IInquiryConnectionFactory
+internal sealed class OracleInquiryConnectionFactory : IInquiryConnectionFactory, IInquiryArrayBatchCalibration
 {
     // Registering here runs before any instance opens a connection, so the core check can classify
     // this provider's exceptions without a reference to its driver.
@@ -152,7 +153,31 @@ internal sealed class OracleInquiryConnectionFactory : IInquiryConnectionFactory
     public bool SupportsBatchExecution => false;
 
     /// <inheritdoc />
+    public string ProviderId => "oracle";
+
+    /// <inheritdoc />
     public InquiryBatchExecutionMode BatchExecutionMode => InquiryBatchExecutionMode.ArrayBinding;
+
+    async Task<int> IInquiryArrayBatchCalibration.ExecuteCalibrationArrayBatchAsync(
+        DbConnection connection,
+        DbTransaction transaction,
+        string commandText,
+        string[] parameterNames,
+        int[][] columnValues,
+        CancellationToken cancellationToken)
+    {
+        await using var command = (OracleCommand)connection.CreateCommand();
+        command.BindByName = true;
+        command.Transaction = (OracleTransaction)transaction;
+        command.CommandText = commandText;
+        command.ArrayBindCount = columnValues[0].Length;
+        for (var i = 0; i < parameterNames.Length; i++)
+        {
+            command.Parameters.Add(new OracleParameter(parameterNames[i], OracleDbType.Int32) { Value = columnValues[i] });
+        }
+
+        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
 
     /// <summary>
     /// Enables <see cref="OracleCommand.BindByName"/> so parameters bind by name. ODP.NET binds

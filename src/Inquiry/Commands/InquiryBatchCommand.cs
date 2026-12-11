@@ -1,8 +1,23 @@
 using System.ComponentModel;
 using System.Data;
 using System.Data.Common;
+using Inquiry.Batching;
 
 namespace Inquiry.Commands;
+
+/// <summary>Identifies the batch mutation kind carried by an <see cref="InquiryBatchCommand{TItem}"/>.</summary>
+[EditorBrowsable(EditorBrowsableState.Never)]
+public enum InquiryBatchOperationKind
+{
+    /// <summary>No specific batch mutation kind was declared.</summary>
+    Unspecified = 0,
+
+    /// <summary>Entity-collection batch insert.</summary>
+    Insert = 1,
+
+    /// <summary>Entity-collection batch update.</summary>
+    Update = 2,
+}
 
 /// <summary>Immutable generated-code definition for one batch mutation command.</summary>
 [EditorBrowsable(EditorBrowsableState.Never)]
@@ -14,7 +29,8 @@ public readonly struct InquiryBatchCommand<TItem>
         Action<InquiryParameterTarget, TItem> bindItem,
         CommandType commandType = CommandType.Text,
         Action<DbCommand, IReadOnlyList<TItem>>? bindChunk = null,
-        bool preferPrepareOnce = false)
+        bool preferPrepareOnce = false,
+        InquiryBatchOperationKind operationKind = InquiryBatchOperationKind.Unspecified)
     {
         if (string.IsNullOrWhiteSpace(commandText))
         {
@@ -24,6 +40,11 @@ public readonly struct InquiryBatchCommand<TItem>
         if (!Enum.IsDefined(commandType))
         {
             throw new ArgumentOutOfRangeException(nameof(commandType), commandType, "Command type is not valid.");
+        }
+
+        if (!Enum.IsDefined(operationKind))
+        {
+            throw new ArgumentOutOfRangeException(nameof(operationKind), operationKind, "Batch operation kind is not valid.");
         }
 
         CommandText = commandText;
@@ -37,6 +58,7 @@ public readonly struct InquiryBatchCommand<TItem>
         UseChunk = null;
         PreferPrepareOnce = preferPrepareOnce;
         IgnoresMaxBatchSize = false;
+        OperationKind = operationKind;
     }
 
     /// <summary>Initializes a whole-chunk generated batch command definition.</summary>
@@ -46,11 +68,17 @@ public readonly struct InquiryBatchCommand<TItem>
         int parametersPerItem,
         int maxItemsPerCommand = int.MaxValue,
         CommandType commandType = CommandType.Text,
-        bool ignoresMaxBatchSize = false)
+        bool ignoresMaxBatchSize = false,
+        InquiryBatchOperationKind operationKind = InquiryBatchOperationKind.Unspecified)
     {
         if (!Enum.IsDefined(commandType))
         {
             throw new ArgumentOutOfRangeException(nameof(commandType), commandType, "Command type is not valid.");
+        }
+
+        if (!Enum.IsDefined(operationKind))
+        {
+            throw new ArgumentOutOfRangeException(nameof(operationKind), operationKind, "Batch operation kind is not valid.");
         }
 
         if (parametersPerItem < 0)
@@ -74,6 +102,7 @@ public readonly struct InquiryBatchCommand<TItem>
         UseChunk = null;
         PreferPrepareOnce = false;
         IgnoresMaxBatchSize = ignoresMaxBatchSize;
+        OperationKind = operationKind;
     }
 
     /// <summary>Initializes a generated command that selects a set-based chunk shape when eligible.</summary>
@@ -86,8 +115,9 @@ public readonly struct InquiryBatchCommand<TItem>
         int parametersPerItem,
         int maxItemsPerCommand = int.MaxValue,
         CommandType commandType = CommandType.Text,
-        int setBasedMaxItemsPerCommand = int.MaxValue)
-        : this(chunkCommandTextFactory, bindChunk, parametersPerItem, maxItemsPerCommand, commandType)
+        int setBasedMaxItemsPerCommand = int.MaxValue,
+        InquiryBatchOperationKind operationKind = InquiryBatchOperationKind.Unspecified)
+        : this(chunkCommandTextFactory, bindChunk, parametersPerItem, maxItemsPerCommand, commandType, ignoresMaxBatchSize: false, operationKind: operationKind)
     {
         if (string.IsNullOrWhiteSpace(commandText))
         {
@@ -143,6 +173,9 @@ public readonly struct InquiryBatchCommand<TItem>
 
     /// <summary>Gets whether <see cref="PreparedStatementMode.Auto"/> may prepare the reused command once for this batch.</summary>
     internal bool PreferPrepareOnce { get; }
+
+    /// <summary>Gets the batch mutation kind used when applying calibrated strategy overrides.</summary>
+    internal InquiryBatchOperationKind OperationKind { get; }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Major Bug", "S3928:Parameter names used into ArgumentException constructors should match an existing one", Justification = "Validation is deferred; ParamName names the constructor argument the caller supplied, which callers observe.")]
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Usage", "CA2208:Instantiate argument exceptions correctly", Justification = "Validation is deferred; ParamName names the constructor argument the caller supplied, which callers observe.")]
@@ -205,16 +238,23 @@ public readonly struct InquiryBatchCommand<TItem>
         return commandText;
     }
 
-    internal int GetEffectiveChunkSize(int maxBatchSize, int maxParametersPerCommand)
+    internal int GetEffectiveChunkSize(int maxBatchSize, int maxParametersPerCommand, InquiryBatchCalibration? calibration = null)
     {
         if (ParametersPerItem > maxParametersPerCommand)
         {
             throw new InvalidOperationException("The configured command parameter limit cannot fit one batch item.");
         }
 
+        var configuredBatchSize = OperationKind switch
+        {
+            InquiryBatchOperationKind.Insert when calibration?.InsertMaxBatchSize is { } insertMax => Math.Min(maxBatchSize, insertMax),
+            InquiryBatchOperationKind.Update when calibration?.UpdateMaxBatchSize is { } updateMax => Math.Min(maxBatchSize, updateMax),
+            _ => maxBatchSize,
+        };
+
         var size = IgnoresMaxBatchSize
             ? MaxItemsPerCommand
-            : Math.Min(maxBatchSize, MaxItemsPerCommand);
+            : Math.Min(configuredBatchSize, MaxItemsPerCommand);
         if (CommandTextFactory is not null && UseChunk is null && ParametersPerItem > 0)
         {
             size = Math.Min(size, maxParametersPerCommand / ParametersPerItem);
@@ -228,11 +268,39 @@ public readonly struct InquiryBatchCommand<TItem>
         return size;
     }
 
-    internal bool ShouldUseChunk(IReadOnlyList<TItem> chunk, int maxParametersPerCommand)
+    internal bool ShouldUseChunk(IReadOnlyList<TItem> chunk, int maxParametersPerCommand, InquiryBatchCalibration? calibration = null)
     {
-        if (UseChunk?.Invoke(chunk) != true)
+        if (UseChunk is null)
         {
             return false;
+        }
+
+        if (OperationKind == InquiryBatchOperationKind.Insert && calibration?.SetBasedInsertThreshold is { } insertThreshold)
+        {
+            if (chunk.Count >= insertThreshold)
+            {
+                return false;
+            }
+        }
+        else
+        {
+            if (OperationKind == InquiryBatchOperationKind.Update && calibration is not null)
+            {
+                if (calibration.SetBasedUpdateMaxRows is { } updateMax && (updateMax == 0 || chunk.Count > updateMax))
+                {
+                    return false;
+                }
+
+                if (calibration.SetBasedUpdateMinRows is { } updateMin && chunk.Count < updateMin)
+                {
+                    return false;
+                }
+            }
+
+            if (!UseChunk(chunk))
+            {
+                return false;
+            }
         }
 
         var parameterLimit = ParametersPerItem > 0

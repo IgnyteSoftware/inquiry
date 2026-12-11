@@ -31,6 +31,8 @@ internal sealed class MariaDbInquiryConnectionFactory : IInquiryConnectionFactor
     private static bool IsUniqueViolation(DbException exception)
         => exception is MySqlException { Number: 1062 or 1022 or 1169 };
 
+    public string ProviderId => "mariadb";
+
     private readonly string _connectionString;
     private readonly string? _failoverConnectionString;
     private readonly RetryingConnectionOpener? _retryingOpener;

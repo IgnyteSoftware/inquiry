@@ -2257,7 +2257,7 @@ internal static class StoreProcessor
             }
 
             var usesJson = sqlBuilder.UsesJsonInList(0);
-            var maxLength = sqlBuilder.ScalarInListMaxLength;
+            var maxLength = sqlBuilder.GetScalarInListMaxLength(usesJson);
             for (var pi = 0; pi < paramCount; pi++)
             {
                 var p = method.Parameters[pi];
@@ -2292,7 +2292,7 @@ internal static class StoreProcessor
                     var buckets = new List<string>();
                     for (var bucket = 1; bucket <= maxLength; bucket <<= 1)
                     {
-                        buckets.Add("(" + string.Join(", ", sqlNames.Take(bucket)) + ")");
+                        buckets.Add("(" + string.Join(", ", sqlNames, 0, bucket) + ")");
                     }
 
                     binding.ScalarList = new ScalarInListPlan(collectionFragment, runtimeNames, buckets);
@@ -5270,15 +5270,15 @@ internal static class StoreProcessor
         // collection transport for every list length.
         void AllocateScalarInLists()
         {
-            var maxLength = sqlBuilder.ScalarInListMaxLength;
-            if (maxLength <= 0 || bindings.Any(static binding => binding.IsNegatedCollection))
+            if (sqlBuilder.ScalarInListMaxLength <= 0 || bindings.Any(static binding => binding.IsNegatedCollection))
             {
                 return;
             }
 
             foreach (var (binding, sqlPredicate, nameBase) in positiveIns)
             {
-                if (!sqlBuilder.CanBindInListAsScalars(binding.Column))
+                var maxLength = sqlBuilder.GetScalarInListMaxLength(binding.UsesJsonCollection);
+                if (maxLength <= 0 || !sqlBuilder.CanBindInListAsScalars(binding.Column))
                 {
                     continue;
                 }
@@ -5295,7 +5295,7 @@ internal static class StoreProcessor
                 var buckets = new List<string>();
                 for (var bucket = 1; bucket <= maxLength; bucket <<= 1)
                 {
-                    buckets.Add(sqlBuilder.RenderInScalarFragment(sqlPredicate, sqlNames.Take(bucket)));
+                    buckets.Add(sqlBuilder.RenderInScalarFragment(sqlPredicate, sqlNames, bucket));
                 }
 
                 binding.ScalarList = new ScalarInListPlan(sqlBuilder.RenderInCollectionFragment(sqlPredicate), runtimeNames, buckets);

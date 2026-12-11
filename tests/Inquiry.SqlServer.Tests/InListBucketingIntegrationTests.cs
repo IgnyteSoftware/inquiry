@@ -10,7 +10,7 @@ namespace Inquiry.SqlServer.Tests;
 /// power-of-two bucket, so a workload issuing many different IN cardinalities reuses a small fixed set of
 /// cached plans instead of one per length — without changing which rows match.
 /// </summary>
-/// <remarks>#199 binds one stable TVP signature; #509 binds lists of up to 16 values as padded scalar buckets.</remarks>
+/// <remarks>#199 binds one stable TVP signature; #563 binds lists of up to 128 values as padded scalar buckets.</remarks>
 [Collection(SqlServerCollection.Name)]
 public sealed class InListBucketingIntegrationTests
 {
@@ -30,9 +30,9 @@ public sealed class InListBucketingIntegrationTests
         await products.InsertAsync(new Product { ProductName = "Chai", UnitPrice = 18m, UnitsInStock = 39, CategoryID = c1, Discontinued = false });
         await products.InsertAsync(new Product { ProductName = "Aniseed", UnitPrice = 10m, UnitsInStock = 13, CategoryID = c2, Discontinued = false });
 
-        // Cardinalities 1..16 bind padded scalar buckets {1,2,4,8,16} (#509); 17..20 bind the TVP. Without
-        // bucketing these twenty lengths would each render distinct SQL text (twenty cached plans).
-        for (var k = 1; k <= 20; k++)
+        // Cardinalities 1..128 bind padded scalar buckets {1,2,4,8,16,32,64,128} (#563); 129..132 bind the TVP.
+        // Without bucketing these lengths would each render distinct SQL text.
+        foreach (var k in new[] { 1, 2, 3, 4, 5, 8, 9, 16, 17, 32, 33, 64, 65, 100, 128, 129, 130, 132 })
         {
             var ids = new List<int> { c1 };
             for (var i = 1; i < k; i++)
@@ -50,7 +50,7 @@ public sealed class InListBucketingIntegrationTests
         Assert.All(justC1, p => Assert.Equal(c1, p.CategoryID));
 
         Assert.Equal(1, await DistinctInSignaturesAsync(harness.ConnectionString, "%Inquiry_Tvp_04c62ef046c2b6360a93af873b3bf9acb9f7a1b100290f0d3f9116f1b78abf7c%"));
-        Assert.Equal(5, await DistinctInSignaturesAsync(harness.ConnectionString, "%@CategoryID_in0 int%"));
+        Assert.Equal(8, await DistinctInSignaturesAsync(harness.ConnectionString, "%@CategoryID_in0 int%"));
     }
 
     // Distinct parameterized IN statement texts cached for THIS database (isolated by the dbid plan

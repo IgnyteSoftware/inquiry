@@ -143,8 +143,21 @@ internal static class HandwrittenSql
             return new HandwrittenSqlScan(tokens, _emptyTokens);
         }
 
-        var declaredNames = new HashSet<string>(declared.Select(static variable => variable.Name), StringComparer.OrdinalIgnoreCase);
-        var bindTokens = tokens.Where(token => !declaredNames.Contains(token.Name)).ToList();
+        var declaredNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var j = 0; j < declared.Count; j++)
+        {
+            declaredNames.Add(declared[j].Name);
+        }
+
+        var bindTokens = new List<SqlBindToken>(tokens.Count);
+        for (var j = 0; j < tokens.Count; j++)
+        {
+            var token = tokens[j];
+            if (!declaredNames.Contains(token.Name))
+            {
+                bindTokens.Add(token);
+            }
+        }
 
         return new HandwrittenSqlScan(bindTokens, declared);
     }

@@ -26,6 +26,8 @@ internal sealed class SqliteInquiryConnectionFactory : IInquiryConnectionFactory
                 or SQLitePCL.raw.SQLITE_CONSTRAINT_ROWID,
         };
 
+    public string ProviderId => "sqlite";
+
     private readonly DbDataSource? _dataSource;
     private readonly string _connectionString;
 

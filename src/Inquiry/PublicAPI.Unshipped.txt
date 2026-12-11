@@ -39,3 +39,73 @@ Inquiry.Stores.InquirySelectOneByFieldAttribute.LockMode.set -> void
 Inquiry.Stores.InquiryParameterAttribute.DbType.get -> System.Data.DbType
 Inquiry.Stores.InquiryParameterAttribute.DbType.set -> void
 Inquiry.IInquiry.TimeProvider.get -> System.TimeProvider!
+Inquiry.Connections.IInquiryConnectionFactory.ProviderId.get -> string?
+Inquiry.Commands.InquiryBatchOperationKind
+Inquiry.Commands.InquiryBatchOperationKind.Unspecified = 0 -> Inquiry.Commands.InquiryBatchOperationKind
+Inquiry.Commands.InquiryBatchOperationKind.Insert = 1 -> Inquiry.Commands.InquiryBatchOperationKind
+Inquiry.Commands.InquiryBatchOperationKind.Update = 2 -> Inquiry.Commands.InquiryBatchOperationKind
+*REMOVED*Inquiry.Commands.InquiryBatchCommand<TItem>.InquiryBatchCommand(string! commandText, System.Action<Inquiry.Commands.InquiryParameterTarget, TItem>! bindItem, System.Data.CommandType commandType = System.Data.CommandType.Text, System.Action<System.Data.Common.DbCommand!, System.Collections.Generic.IReadOnlyList<TItem>!>? bindChunk = null, bool preferPrepareOnce = false) -> void
+*REMOVED*Inquiry.Commands.InquiryBatchCommand<TItem>.InquiryBatchCommand(string! commandText, System.Action<Inquiry.Commands.InquiryParameterTarget, TItem>! bindItem, System.Func<int, string!>! chunkCommandTextFactory, System.Action<System.Data.Common.DbCommand!, System.Collections.Generic.IReadOnlyList<TItem>!>! bindChunk, System.Func<System.Collections.Generic.IReadOnlyList<TItem>!, bool>! useChunk, int parametersPerItem, int maxItemsPerCommand = 2147483647, System.Data.CommandType commandType = System.Data.CommandType.Text, int setBasedMaxItemsPerCommand = 2147483647) -> void
+*REMOVED*Inquiry.Commands.InquiryBatchCommand<TItem>.InquiryBatchCommand(System.Func<int, string!>! commandTextFactory, System.Action<System.Data.Common.DbCommand!, System.Collections.Generic.IReadOnlyList<TItem>!>! bindChunk, int parametersPerItem, int maxItemsPerCommand = 2147483647, System.Data.CommandType commandType = System.Data.CommandType.Text, bool ignoresMaxBatchSize = false) -> void
+Inquiry.Commands.InquiryBatchCommand<TItem>.InquiryBatchCommand(string! commandText, System.Action<Inquiry.Commands.InquiryParameterTarget, TItem>! bindItem, System.Data.CommandType commandType = System.Data.CommandType.Text, System.Action<System.Data.Common.DbCommand!, System.Collections.Generic.IReadOnlyList<TItem>!>? bindChunk = null, bool preferPrepareOnce = false, Inquiry.Commands.InquiryBatchOperationKind operationKind = Inquiry.Commands.InquiryBatchOperationKind.Unspecified) -> void
+Inquiry.Commands.InquiryBatchCommand<TItem>.InquiryBatchCommand(string! commandText, System.Action<Inquiry.Commands.InquiryParameterTarget, TItem>! bindItem, System.Func<int, string!>! chunkCommandTextFactory, System.Action<System.Data.Common.DbCommand!, System.Collections.Generic.IReadOnlyList<TItem>!>! bindChunk, System.Func<System.Collections.Generic.IReadOnlyList<TItem>!, bool>! useChunk, int parametersPerItem, int maxItemsPerCommand = 2147483647, System.Data.CommandType commandType = System.Data.CommandType.Text, int setBasedMaxItemsPerCommand = 2147483647, Inquiry.Commands.InquiryBatchOperationKind operationKind = Inquiry.Commands.InquiryBatchOperationKind.Unspecified) -> void
+Inquiry.Commands.InquiryBatchCommand<TItem>.InquiryBatchCommand(System.Func<int, string!>! commandTextFactory, System.Action<System.Data.Common.DbCommand!, System.Collections.Generic.IReadOnlyList<TItem>!>! bindChunk, int parametersPerItem, int maxItemsPerCommand = 2147483647, System.Data.CommandType commandType = System.Data.CommandType.Text, bool ignoresMaxBatchSize = false, Inquiry.Commands.InquiryBatchOperationKind operationKind = Inquiry.Commands.InquiryBatchOperationKind.Unspecified) -> void
+Inquiry.InquiryOptions.BatchCalibration.get -> Inquiry.Batching.InquiryBatchCalibration?
+Inquiry.InquiryOptions.BatchCalibration.set -> void
+Inquiry.InquiryOptions.UseBatchCalibrationFile(string! path, bool optional = false) -> Inquiry.InquiryOptions!
+Inquiry.Batching.InquiryBatchCalibration
+const Inquiry.Batching.InquiryBatchCalibration.CurrentSchemaVersion = 1 -> int
+Inquiry.Batching.InquiryBatchCalibration.InquiryBatchCalibration() -> void
+Inquiry.Batching.InquiryBatchCalibration.SchemaVersion.get -> int
+Inquiry.Batching.InquiryBatchCalibration.SchemaVersion.set -> void
+Inquiry.Batching.InquiryBatchCalibration.Provider.get -> string?
+Inquiry.Batching.InquiryBatchCalibration.Provider.set -> void
+Inquiry.Batching.InquiryBatchCalibration.CalibratedAtUtc.get -> System.DateTimeOffset?
+Inquiry.Batching.InquiryBatchCalibration.CalibratedAtUtc.set -> void
+Inquiry.Batching.InquiryBatchCalibration.InsertMaxBatchSize.get -> int?
+Inquiry.Batching.InquiryBatchCalibration.InsertMaxBatchSize.set -> void
+Inquiry.Batching.InquiryBatchCalibration.UpdateMaxBatchSize.get -> int?
+Inquiry.Batching.InquiryBatchCalibration.UpdateMaxBatchSize.set -> void
+Inquiry.Batching.InquiryBatchCalibration.SetBasedInsertThreshold.get -> int?
+Inquiry.Batching.InquiryBatchCalibration.SetBasedInsertThreshold.set -> void
+Inquiry.Batching.InquiryBatchCalibration.SetBasedUpdateMinRows.get -> int?
+Inquiry.Batching.InquiryBatchCalibration.SetBasedUpdateMinRows.set -> void
+Inquiry.Batching.InquiryBatchCalibration.SetBasedUpdateMaxRows.get -> int?
+Inquiry.Batching.InquiryBatchCalibration.SetBasedUpdateMaxRows.set -> void
+Inquiry.Batching.InquiryBatchCalibration.RowExecutionMode.get -> Inquiry.Commands.InquiryBatchExecutionMode?
+Inquiry.Batching.InquiryBatchCalibration.RowExecutionMode.set -> void
+Inquiry.Batching.InquiryBatchCalibration.Measurements.get -> System.Collections.Generic.IReadOnlyList<Inquiry.Batching.InquiryBatchCalibrationMeasurement!>!
+Inquiry.Batching.InquiryBatchCalibration.Measurements.set -> void
+Inquiry.Batching.InquiryBatchCalibration.Validate() -> void
+Inquiry.Batching.InquiryBatchCalibration.ToJson() -> string!
+Inquiry.Batching.InquiryBatchCalibration.WriteJson(System.IO.Stream! stream) -> void
+Inquiry.Batching.InquiryBatchCalibration.Save(string! path) -> void
+static Inquiry.Batching.InquiryBatchCalibration.Load(string! path) -> Inquiry.Batching.InquiryBatchCalibration!
+static Inquiry.Batching.InquiryBatchCalibration.Load(System.IO.Stream! stream) -> Inquiry.Batching.InquiryBatchCalibration!
+static Inquiry.Batching.InquiryBatchCalibration.ParseJson(string! json) -> Inquiry.Batching.InquiryBatchCalibration!
+Inquiry.Batching.InquiryBatchCalibrationMeasurement
+Inquiry.Batching.InquiryBatchCalibrationMeasurement.InquiryBatchCalibrationMeasurement(string! operation, string! strategy, int columnCount, int rowCount, double medianMilliseconds) -> void
+Inquiry.Batching.InquiryBatchCalibrationMeasurement.Operation.get -> string!
+Inquiry.Batching.InquiryBatchCalibrationMeasurement.Strategy.get -> string!
+Inquiry.Batching.InquiryBatchCalibrationMeasurement.ColumnCount.get -> int
+Inquiry.Batching.InquiryBatchCalibrationMeasurement.RowCount.get -> int
+Inquiry.Batching.InquiryBatchCalibrationMeasurement.MedianMilliseconds.get -> double
+Inquiry.Batching.InquiryBatchCalibrationOptions
+Inquiry.Batching.InquiryBatchCalibrationOptions.InquiryBatchCalibrationOptions() -> void
+Inquiry.Batching.InquiryBatchCalibrationOptions.ColumnCounts.get -> System.Collections.Generic.IReadOnlyList<int>!
+Inquiry.Batching.InquiryBatchCalibrationOptions.ColumnCounts.set -> void
+Inquiry.Batching.InquiryBatchCalibrationOptions.RowCounts.get -> System.Collections.Generic.IReadOnlyList<int>!
+Inquiry.Batching.InquiryBatchCalibrationOptions.RowCounts.set -> void
+Inquiry.Batching.InquiryBatchCalibrationOptions.WarmupIterations.get -> int
+Inquiry.Batching.InquiryBatchCalibrationOptions.WarmupIterations.set -> void
+Inquiry.Batching.InquiryBatchCalibrationOptions.MeasuredIterations.get -> int
+Inquiry.Batching.InquiryBatchCalibrationOptions.MeasuredIterations.set -> void
+Inquiry.Batching.InquiryBatchCalibrationOptions.MaxParametersPerCommand.get -> int
+Inquiry.Batching.InquiryBatchCalibrationOptions.MaxParametersPerCommand.set -> void
+Inquiry.Batching.InquiryBatchCalibrationOptions.Provider.get -> string?
+Inquiry.Batching.InquiryBatchCalibrationOptions.Provider.set -> void
+Inquiry.Batching.InquiryBatchCalibrator
+static Inquiry.Batching.InquiryBatchCalibrator.CalibrateAsync(Inquiry.Connections.IInquiryConnectionFactory! connectionFactory, Inquiry.Batching.InquiryBatchCalibrationOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Inquiry.Batching.InquiryBatchCalibration!>!
+static Inquiry.Batching.InquiryBatchCalibrator.CalibrateToFileAsync(Inquiry.Connections.IInquiryConnectionFactory! connectionFactory, string! outputPath, Inquiry.Batching.InquiryBatchCalibrationOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Inquiry.Batching.InquiryBatchCalibration!>!
+static Inquiry.Batching.InquiryBatchCalibrator.CalibrateBatchStrategiesAsync(this Inquiry.IInquiry! inquiry, Inquiry.Batching.InquiryBatchCalibrationOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Inquiry.Batching.InquiryBatchCalibration!>!
+static Inquiry.Batching.InquiryBatchCalibrator.CalibrateBatchStrategiesToFileAsync(this Inquiry.IInquiry! inquiry, string! outputPath, Inquiry.Batching.InquiryBatchCalibrationOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Inquiry.Batching.InquiryBatchCalibration!>!
