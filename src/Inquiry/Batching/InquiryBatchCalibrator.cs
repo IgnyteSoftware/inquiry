@@ -44,12 +44,14 @@ public static class InquiryBatchCalibrator
 
         foreach (var columnCount in options.ColumnCounts)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var tableName = string.Concat("inquiry_cal_", Guid.NewGuid().ToString("N").AsSpan(0, 12));
             var quotedTable = dialect.QuoteIdentifier(tableName);
-            await ExecuteNonQueryAsync(connection, null, connectionFactory, dialect.BuildCreateTableSql(quotedTable, columnCount), cancellationToken).ConfigureAwait(false);
             var completed = false;
             try
             {
+                await ExecuteNonQueryAsync(connection, null, connectionFactory, dialect.BuildCreateTableSql(quotedTable, columnCount), cancellationToken).ConfigureAwait(false);
+
                 foreach (var rowCount in options.RowCounts)
                 {
                     await MeasureInsertStrategiesAsync(
