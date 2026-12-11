@@ -1482,13 +1482,24 @@ public abstract class SqlBuilder
     public virtual int ScalarInListMaxLength => 0;
 
     /// <summary>
+    /// Largest <c>IN</c> list that binds as scalar parameters for the selected collection transport.
+    /// Providers with distinct transport thresholds (such as SQL Server TVP vs OPENJSON) override this.
+    /// </summary>
+    internal virtual int GetScalarInListMaxLength(bool usesJson) => ScalarInListMaxLength;
+
+    /// <summary>
     /// True when a short <c>IN</c> list over <paramref name="column"/> may bind as scalar parameters. The
     /// collection transport converts each element to its own SQL type (JSON text, a TVP column). Strings,
     /// temporal, decimal and other values can then compare differently, so the result could change with list
-    /// length. Only integers, including numeric enums, compare the same both ways.
+    /// length. Only integers, including numeric enums, compare the same both ways on every provider; providers
+    /// with proven string parity may also enable <see cref="IsStringProviderType"/>.
     /// </summary>
     public virtual bool CanBindInListAsScalars(IColumn column)
         => column.TypeClass is DbTypeClass.Byte or DbTypeClass.Int16 or DbTypeClass.Int32 or DbTypeClass.Int64;
+
+    protected static bool IsStringProviderType(IColumn column)
+        => column.TypeClass == DbTypeClass.String
+            && column.ProviderClrTypeName is "string" or "global::System.String";
 
     /// <summary>The positive <c>IN</c> criterion exactly as <see cref="RenderPredicate"/> renders it, without negation.</summary>
     public string RenderInCollectionFragment(SqlPredicate predicate)
@@ -1520,6 +1531,9 @@ public abstract class SqlBuilder
     /// <summary>The positive <c>IN</c> criterion over scalar placeholders (already dialect-named).</summary>
     public string RenderInScalarFragment(SqlPredicate predicate, IEnumerable<string> sqlParameterNames)
         => RenderPredicateColumn(predicate) + " IN (" + string.Join(", ", sqlParameterNames) + ")";
+
+    internal string RenderInScalarFragment(SqlPredicate predicate, string[] sqlParameterNames, int count)
+        => RenderPredicateColumn(predicate) + " IN (" + string.Join(", ", sqlParameterNames, 0, count) + ")";
 
     /// <summary>
     /// Renders a LIKE criterion. The parameter value carries the pattern (callers escape <c>%</c>/<c>_</c>);

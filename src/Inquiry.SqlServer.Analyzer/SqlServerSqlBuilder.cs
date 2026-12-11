@@ -27,10 +27,16 @@ internal sealed class SqlServerSqlBuilder : SqlBuilder
 
     public override string DialectName => "SqlServer";
     public override string ProviderId => "sqlserver";
-    // Measured for #509: scalar parameters beat the TVP clearly up to 16 values; the TVP wins at large lists.
-    public override int ScalarInListMaxLength => 16;
+    // Measured for #563: scalar parameters beat TVP cleanly through 128 values (TVP wins at 256);
+    // OPENJSON already beats padded scalars from 32 values, so JSON IN-list binding keeps 16.
+    public override int ScalarInListMaxLength => 128;
+
+    internal override int GetScalarInListMaxLength(bool usesJson)
+        => usesJson ? 16 : ScalarInListMaxLength;
 
     // An explicit SqlType gives the TVP column a physical type that scalar parameter metadata does not reproduce.
+    // Strings keep the transport (#562): non-default collations conflict on TVP while succeeding as scalars,
+    // NOT NULL TVPs reject null elements, and TVP/OPENJSON beat scalar string lists from 16/4 values.
     public override bool CanBindInListAsScalars(IColumn column)
         => column.SqlType is null && base.CanBindInListAsScalars(column);
     // Stable conservative envelope for the commonly case-insensitive SQL Server collations.

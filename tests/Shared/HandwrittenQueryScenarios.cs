@@ -160,11 +160,11 @@ internal static class HandwrittenQueryScenarios
     {
         await SeedAsync(store);
 
-        // Short lists exercise scalar IN-list buckets (1, 2, 3->4); > 16 exercises the collection transport on every provider.
+        // Short lists exercise scalar IN-list buckets (1, 2, 3->4); > 128 exercises the collection transport on every provider.
         Assert.Equal(["beta"], (await store.ListByIdsAsync([2])).Select(static row => row.Name));
         Assert.Equal(["alpha", "gamma"], (await store.ListByIdsAsync([1, 3])).Select(static row => row.Name));
         Assert.Equal(["alpha", "beta", "gamma"], (await store.ListByIdsAsync([1, 2, 3])).Select(static row => row.Name));
-        var longIds = Enumerable.Range(1, 20).ToArray();
+        var longIds = Enumerable.Range(1, 130).ToArray();
         Assert.Equal(["alpha", "beta", "gamma"], (await store.ListByIdsAsync(longIds)).Select(static row => row.Name));
 
         // Lazy IEnumerable has no non-enumerated count and always runs through the collection transport.

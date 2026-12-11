@@ -432,13 +432,9 @@ public sealed partial class InquiryGeneratorTests
     }
 
     [Theory]
-    [InlineData("Sqlite")]
-    [InlineData("PostgreSql")]
-    [InlineData("SqlServer")]
-    [InlineData("MySql")]
-    [InlineData("MariaDb")]
-    [InlineData("Oracle")]
-    public void ShortStringInListKeepsTheCollectionTransportOnEveryProvider(string dialect)
+    [InlineData("Sqlite", 4)]
+    [InlineData("MariaDb", 8)]
+    public void ShortStringInListBindsScalarBucketsOnParityProvenProviders(string dialect, int expectedMaxLength)
     {
         var source = PredicateSource("""
             [InquirySelectAllByPredicate]
@@ -451,8 +447,76 @@ public sealed partial class InquiryGeneratorTests
 
         var generatedText = GeneratedProductStoreText(result);
 
-        // Each transport converts a string to its own SQL type, width and collation, so only integers bind as scalars (#509).
+        Assert.Contains("TryBindScalarList(_c, names, ", generatedText);
+        Assert.Contains($"\"@ProductName_in{expectedMaxLength - 1}\"", generatedText);
+        Assert.DoesNotContain($"\"@ProductName_in{expectedMaxLength}\"", generatedText);
+    }
+
+    [Theory]
+    [InlineData("PostgreSql")]
+    [InlineData("SqlServer")]
+    [InlineData("MySql")]
+    [InlineData("Oracle")]
+    public void ShortStringInListKeepsTheCollectionTransportOnOtherProviders(string dialect)
+    {
+        var source = PredicateSource("""
+            [InquirySelectAllByPredicate]
+                [InquiryWhere("ProductName", Compare.In)]
+                public partial Task<IReadOnlyList<Product>> ByNamesAsync(IReadOnlyList<string> names, CancellationToken cancellationToken = default);
+            """);
+
+        var result = RunGenerator(source, dialect: dialect);
+        Assert.Empty(result.RunResult.Diagnostics);
+
+        var generatedText = GeneratedProductStoreText(result);
+
         Assert.DoesNotContain("TryBindScalarList", generatedText);
         Assert.DoesNotContain("_inNames_", generatedText);
+    }
+
+    [Fact]
+    public void SqlServerUsesHigherScalarThresholdForTvpThanJsonInListBinding()
+    {
+        const string source = """
+            using System.Collections.Generic;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Inquiry;
+            using Inquiry.Entities;
+            using Inquiry.SqlServer;
+            using Inquiry.Stores;
+
+            namespace Demo;
+
+            [InquiryTable("Item")]
+            public sealed class Item
+            {
+                [InquiryKey(IsGenerated = true)] public int Id { get; set; }
+                [InquiryColumn] public int CategoryId { get; set; }
+            }
+
+            public partial class ItemStore : InquiryStore<Item>
+            {
+                [InquirySelectAllByPredicate, InquiryWhere("CategoryId", Compare.In)]
+                public partial Task<IReadOnlyList<Item>> ByTvpAsync(IReadOnlyList<int> ids, CancellationToken cancellationToken = default);
+
+                [InquirySelectAllByPredicate, InquiryWhere("CategoryId", Compare.In, InListBinding = InListBinding.Json)]
+                public partial Task<IReadOnlyList<Item>> ByJsonAsync(IReadOnlyList<int> ids, CancellationToken cancellationToken = default);
+            }
+            """;
+
+        var result = RunGenerator(source, dialect: "SqlServer");
+        AssertNoErrors(result);
+
+        var tree = Assert.Single(result.RunResult.GeneratedTrees, static t => t.FilePath.EndsWith("ItemStore.InquiryStore.g.cs", StringComparison.Ordinal));
+        var text = tree.GetText().ToString();
+
+        var tvpLine = Assert.Single(text.Split('\n'), static line => line.Contains("_inNames_ByTvpAsync_0 =", StringComparison.Ordinal));
+        Assert.Contains("\"@CategoryId_in127\"", tvpLine);
+        Assert.DoesNotContain("\"@CategoryId_in128\"", tvpLine);
+
+        var jsonLine = Assert.Single(text.Split('\n'), static line => line.Contains("_inNames_ByJsonAsync_0 =", StringComparison.Ordinal));
+        Assert.Contains("\"@CategoryId_in15\"", jsonLine);
+        Assert.DoesNotContain("\"@CategoryId_in16\"", jsonLine);
     }
 }

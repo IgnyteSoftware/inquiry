@@ -29,7 +29,7 @@ public class InListThresholdBenchmarks
     private string[] _names = null!;
     private string _scalarSql = null!;
 
-    [Params(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 16, 17, 32, 33, 100, 1000)]
+    [Params(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 16, 17, 32, 33, 64, 100, 128, 1000)]
     public int ListSize { get; set; }
 
     [GlobalSetup]
@@ -38,8 +38,8 @@ public class InListThresholdBenchmarks
         _db = OracleBenchmarkDatabase.CreateAsync(1000).GetAwaiter().GetResult();
         _store = new InListShipperStore(_db.Inquiry);
         _ids = Enumerable.Range(0, ListSize).Select(static i => (i * 7 % 1000) + 1).ToArray();
-        // The scalar leg sends the padded shape Inquiry sends below its threshold: the next power of two, up to 64.
-        var scalarCount = ListSize <= 64 ? (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)ListSize) : ListSize;
+        // The scalar leg sends the padded shape Inquiry sends below its threshold: the next power of two, up to 128.
+        var scalarCount = ListSize <= 128 ? (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)ListSize) : ListSize;
         _names = Enumerable.Range(0, scalarCount).Select(static i => "p" + i.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToArray();
         _scalarSql = SelectSql + " WHERE SHIPPERID IN (" + string.Join(", ", _names.Select(static name => ":" + name)) + ")";
     }

@@ -283,7 +283,17 @@ public static class InquiryInExpansion
         }
 
         int count;
-        if (values is IReadOnlyCollection<T> readOnlyCollection)
+        var arrayValues = values as T[];
+        var listValues = arrayValues is null ? values as List<T> : null;
+        if (arrayValues is not null)
+        {
+            count = arrayValues.Length;
+        }
+        else if (listValues is not null)
+        {
+            count = listValues.Count;
+        }
+        else if (values is IReadOnlyCollection<T> readOnlyCollection)
         {
             count = readOnlyCollection.Count;
         }
@@ -306,24 +316,50 @@ public static class InquiryInExpansion
         }
 
         var commandText = command.CommandText;
-        if (!commandText.Contains(collectionPredicate, System.StringComparison.Ordinal))
+        var firstIndex = commandText.IndexOf(collectionPredicate, System.StringComparison.Ordinal);
+        if (firstIndex < 0)
         {
             return false;
         }
 
         var index = 0;
         object last = System.DBNull.Value;
-        foreach (var value in values)
+        if (arrayValues is not null)
         {
-            // A collection that grew after Count was read cannot fit the chosen bucket.
-            if (index == bucket)
+            for (; index < arrayValues.Length; index++)
             {
-                throw new System.InvalidOperationException("The IN collection changed while Inquiry was binding it.");
+                last = convertElement(arrayValues[index]);
+                AddScalar(command, elementNames[index], last, configureElement);
             }
+        }
+        else if (listValues is not null)
+        {
+            for (; index < listValues.Count; index++)
+            {
+                // A collection that grew after Count was read cannot fit the chosen bucket.
+                if (index == bucket)
+                {
+                    throw new System.InvalidOperationException("The IN collection changed while Inquiry was binding it.");
+                }
 
-            last = convertElement(value);
-            AddScalar(command, elementNames[index], last, configureElement);
-            index++;
+                last = convertElement(listValues[index]);
+                AddScalar(command, elementNames[index], last, configureElement);
+            }
+        }
+        else
+        {
+            foreach (var value in values)
+            {
+                // A collection that grew after Count was read cannot fit the chosen bucket.
+                if (index == bucket)
+                {
+                    throw new System.InvalidOperationException("The IN collection changed while Inquiry was binding it.");
+                }
+
+                last = convertElement(value);
+                AddScalar(command, elementNames[index], last, configureElement);
+                index++;
+            }
         }
 
         // Nothing was added, so the transport can still bind this (now empty) collection.
@@ -338,7 +374,7 @@ public static class InquiryInExpansion
             AddScalar(command, elementNames[index], last, configureElement);
         }
 
-        command.CommandText = ReplaceAll(commandText, collectionPredicate, bucketPredicates[bucketIndex]);
+        command.CommandText = ReplaceAll(commandText, firstIndex, collectionPredicate, bucketPredicates[bucketIndex]);
         return true;
     }
 
@@ -353,18 +389,30 @@ public static class InquiryInExpansion
 
     // Smallest power of two >= n (n >= 1). Bounded by the parameter cap at the call site, so no overflow.
     private static int NextPowerOfTwo(int n)
-    {
-        var power = 1;
-        while (power < n)
-        {
-            power <<= 1;
-        }
-
-        return power;
-    }
+        => (int)System.Numerics.BitOperations.RoundUpToPowerOf2((uint)n);
 
     // A generated paged result repeats the predicate in its COUNT statement (#403), so the sentinel
     // can occur more than once. Every occurrence gets the same list and the same parameters.
     private static string ReplaceAll(string text, string search, string replacement)
-        => text.Replace(search, replacement, System.StringComparison.Ordinal);
+    {
+        var firstIndex = text.IndexOf(search, System.StringComparison.Ordinal);
+        return firstIndex < 0 ? text : ReplaceAll(text, firstIndex, search, replacement);
+    }
+
+    private static string ReplaceAll(string text, int firstIndex, string search, string replacement)
+    {
+        var tailStart = firstIndex + search.Length;
+        if (text.IndexOf(search, tailStart, System.StringComparison.Ordinal) < 0)
+        {
+            var newLength = text.Length - search.Length + replacement.Length;
+            return string.Create(newLength, (text, firstIndex, tailStart, replacement), static (span, state) =>
+            {
+                state.text.AsSpan(0, state.firstIndex).CopyTo(span);
+                state.replacement.AsSpan().CopyTo(span.Slice(state.firstIndex));
+                state.text.AsSpan(state.tailStart).CopyTo(span.Slice(state.firstIndex + state.replacement.Length));
+            });
+        }
+
+        return text.Replace(search, replacement, System.StringComparison.Ordinal);
+    }
 }

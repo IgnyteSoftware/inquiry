@@ -188,9 +188,11 @@ public partial Task<IReadOnlyList<ActivitySummaryRow>> SummaryForMembersAsync(
     bound as a JSON array parameter.
   - **MySQL / MariaDB**: `(SELECT jt.val FROM JSON_TABLE(@name, '$[*]' COLUMNS(val <type> PATH '$')) jt)`.
   - **Oracle**: `(SELECT jt.val FROM JSON_TABLE(:name, '$[*]' COLUMNS(val <type> PATH '$')) jt)`.
-- Short integer lists on providers that enable scalar IN-list expansion (SQL Server, SQLite, MySQL,
-  MariaDB and Oracle) bind as power-of-two scalar parameter buckets (`IN (@ids_in0, @ids_in1)`),
-  falling back to the collection transport for longer lists, lazy sequences or empty collections.
+- Short integer lists on providers that enable scalar IN-list expansion (SQL Server up to 128 with
+  TVP or 16 with `InListBinding.Json`, SQLite up to 4, MySQL up to 16, MariaDB up to 8 and Oracle
+  up to 128) — and short string lists on SQLite (up to 4) and MariaDB (up to 8) — bind as
+  power-of-two scalar parameter buckets (`IN (@ids_in0, @ids_in1)`), falling back to the collection
+  transport for longer lists, lazy sequences or empty collections.
 - An empty or `null` collection binds an empty table/array/JSON list, never invalid `IN ()` syntax:
   `IN (@ids)` matches no rows, and `NOT IN (@ids)` matches every row.
 - `[InquiryParameter]` facets (`Length`, `Precision`, `Scale`, `IsUnicode`, `DbType`) apply to the

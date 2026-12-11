@@ -57,12 +57,28 @@ public sealed class SmallInListIntegrationTests
     }
 
     [Fact]
-    public async Task ShortStringListsKeepTheTransport()
+    public async Task ShortStringListsBindScalarBucketsAndMatchTransport()
     {
         var recorder = new RecordingCommandInterceptor();
         await using var harness = await CreateAsync(recorder);
         var store = harness.GetRequiredService<SmallInItemStore>();
-        await SmallInListScenarios.ShortStringListsKeepTheTransportAsync(store, recorder, ScalarLimit, TransportMarker);
+        await SmallInListScenarios.ShortStringListsBindScalarBucketsAndMatchTransportAsync(store, recorder, ScalarLimit, TransportMarker);
+    }
+
+    [Fact]
+    public async Task ShortStringListsMatchTransportOnNocaseAndCharColumns()
+    {
+        foreach (var ddl in new[]
+        {
+            "CREATE TABLE \"SmallInItem\" (\"Id\" INTEGER PRIMARY KEY, \"CategoryId\" INTEGER NULL, \"Code\" TEXT COLLATE NOCASE NULL)",
+            "CREATE TABLE \"SmallInItem\" (\"Id\" INTEGER PRIMARY KEY, \"CategoryId\" INTEGER NULL, \"Code\" CHAR(20) NULL)",
+        })
+        {
+            var recorder = new RecordingCommandInterceptor();
+            await using var harness = await SqliteTestHarness.CreateAsync(ddl, "SmallInParity", foreignKeys: false, configureServices: services => services.AddSingleton<IInquiryCommandInterceptor>(recorder));
+            var store = harness.GetRequiredService<SmallInItemStore>();
+            await SmallInListScenarios.ShortStringListsBindScalarBucketsAndMatchTransportAsync(store, recorder, ScalarLimit, TransportMarker);
+        }
     }
 
     [Fact]

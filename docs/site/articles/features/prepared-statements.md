@@ -125,18 +125,18 @@ Independently of the mode, the generator emits an explicit `DbType` on each gene
 
 Positive `Compare.In` predicates bind the whole collection as one parameter: a native array on PostgreSQL (`col = ANY(@ids)`), a table-valued parameter on SQL Server (`col IN (SELECT [Value] FROM @ids)`, or a JSON array with `OPENJSON` when the criterion opts into [JSON binding](../providers/sqlserver.md#in-lists-without-table-types)), and a JSON array on SQLite (`json_each`), MySQL, MariaDB and Oracle (`JSON_TABLE`). The SQL text and the parameter signature are the same for every list length. On SQL Server the TVP type name is stable for one exact provider type/facet/nullability signature, so short and long values do not split the command signature while physically different columns do not share an unsafe coarse type. The required type comes from `InquiryGeneratedSchema.ProviderArtifactsDdl`; binding performs no schema I/O. Negative `NOT IN` keeps runtime expansion with power-of-two padding, so an empty list behaves the same on every provider.
 
-- **Short `IN` lists bind as scalar parameters.** For a few values, scalar parameters cost less than the collection parameter, so a list of up to the provider's limit binds as `col IN (@ids_in0, @ids_in1, …)` instead. The list pads to the next power of two (1, 2, 4, …) by repeating its last value, which does not change the result. Each `IN` criterion then has at most one statement text per bucket plus the collection text: four on SQLite, six on SQL Server and MySQL, five on MariaDB and seven on Oracle. The limits come from measurements of the two bindings:
+- **Short `IN` lists bind as scalar parameters.** For a few values, scalar parameters cost less than the collection parameter, so a list of up to the provider's limit binds as `col IN (@ids_in0, @ids_in1, …)` instead. The list pads to the next power of two (1, 2, 4, …) by repeating its last value, which does not change the result. Each `IN` criterion then has at most one statement text per bucket plus the collection text: four on SQLite, nine on SQL Server (TVP) and Oracle, six on SQL Server (`InListBinding.Json`) and MySQL, and five on MariaDB. The limits come from measurements of the two bindings:
 
-  | Provider | Largest list bound as scalars |
-  |---|---|
-  | SQLite | 4 |
-  | PostgreSQL | none (the array is never slower) |
-  | SQL Server | 16 |
-  | MySQL | 16 |
-  | MariaDB | 8 |
-  | Oracle | 32 |
+  | Provider | Largest list bound as scalars | Element types |
+  |---|---|---|
+  | SQLite | 4 | integers, strings |
+  | PostgreSQL | none (the array is never slower) | — |
+  | SQL Server | 128 (TVP) / 16 (`InListBinding.Json`) | integers |
+  | MySQL | 16 | integers |
+  | MariaDB | 8 | integers, strings |
+  | Oracle | 128 | integers |
 
-  Only lists of integers bind this way, including numeric enums and converters whose provider type is an integer. Every collection parameter converts each element to its own SQL type, width and collation, so strings, `char`, decimals, temporal values and other types could compare differently as scalars; their lists keep the collection parameter for every length. On SQL Server a column with an explicit `SqlType` also keeps the TVP. The collection parameter is still used when the list is longer, empty or `null`, when its count is not known without enumerating it (for example a LINQ iterator that is not a `Select` over a list or array), when the padded bucket would exceed `InquiryOptions.MaxParametersPerCommand`, and in a method that also has a `NOT IN` criterion. Interceptors and logs see the scalar text for short lists.
+  Integers (including numeric enums and converters whose provider type is an integer) bind this way on every provider with a threshold, except SQL Server columns with an explicit `SqlType`. Strings (including `EnumAsString` and converters whose provider type is `string`, excluding `char`) also bind as scalars on **SQLite** and **MariaDB**, where live parity checks prove identical results across width, collation, case and trailing-space padding. **SQL Server** (non-default column collation conflicts on TVP, `NOT NULL` null-element checks, and TVP/OPENJSON winning for longer string lists), **MySQL** (`JSON_TABLE` collation mismatches on `PAD SPACE` / `latin1` / non-default collations) and **Oracle** (`JSON_TABLE` `VARCHAR2(4000)` `NULL ON ERROR` on >4,000-byte UTF-8 values) keep the collection transport for strings, as do `char`, decimals, temporal values and other types on every provider. The collection parameter is still used when the list is longer, empty or `null`, when its count is not known without enumerating it (for example a LINQ iterator that is not a `Select` over a list or array), when the padded bucket would exceed `InquiryOptions.MaxParametersPerCommand`, and in a method that also has a `NOT IN` criterion. Interceptors and logs see the scalar text for short lists.
 - **Connection lifecycle is the crux.** Inquiry opens and disposes a connection per operation, so only Npgsql's pool-level prepared-statement cache and the *transacted* pipeline (which holds one connection across the transaction) see real reuse.
 
 ## Stored procedures are skipped

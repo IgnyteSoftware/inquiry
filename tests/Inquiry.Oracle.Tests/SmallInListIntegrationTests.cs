@@ -13,8 +13,8 @@ namespace Inquiry.Oracle.Tests;
 [Collection(OracleCollection.Name)]
 public sealed class SmallInListIntegrationTests
 {
-    // Matches the dialect's ScalarInListMaxLength.
-    private const int ScalarLimit = 32;
+    // Matches the dialect's ScalarInListMaxLength (#563).
+    private const int ScalarLimit = 128;
     private const string TransportMarker = "JSON_TABLE(";
     private const string Ddl = "CREATE TABLE SmallInItem (Id NUMBER(10) PRIMARY KEY, CategoryId NUMBER(10) NULL, Code VARCHAR2(20) NULL)";
 
