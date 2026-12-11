@@ -2,6 +2,7 @@ using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Runtime.CompilerServices;
+using Inquiry.Batching;
 using Inquiry.Commands;
 using Inquiry.Connections;
 using Inquiry.Diagnostics;
@@ -47,6 +48,7 @@ internal sealed class TransactedInquiryRequestPipeline : IInquiryRequestPipeline
     private readonly int _defaultCommandTimeoutSeconds;
     private readonly int _maxBatchSize;
     private readonly int _maxParametersPerCommand;
+    private readonly InquiryBatchCalibration? _batchCalibration;
     private readonly bool _recordTelemetryDetails;
     // One atomic lifecycle: 0=open/idle, 1=open/busy, 2=terminal owner, 3=closed.
     private int _state;
@@ -70,6 +72,8 @@ internal sealed class TransactedInquiryRequestPipeline : IInquiryRequestPipeline
             : 0;
         _maxBatchSize = options?.MaxBatchSize ?? InquiryOptions.DefaultMaxBatchSize;
         _maxParametersPerCommand = options?.MaxParametersPerCommand ?? InquiryOptions.DefaultMaxParametersPerCommand;
+        _batchCalibration = options?.BatchCalibration;
+        _batchCalibration?.ValidateForConnectionFactory(_connectionFactory);
         _recordTelemetryDetails = InquiryTelemetry.RecordsCommandDetails(interceptors);
     }
 
@@ -2073,10 +2077,10 @@ internal sealed class TransactedInquiryRequestPipeline : IInquiryRequestPipeline
         command.Validate();
         ArgumentNullException.ThrowIfNull(items);
 
-        var executionMode = _connectionFactory.BatchExecutionMode;
+        var executionMode = _batchCalibration?.RowExecutionMode ?? _connectionFactory.BatchExecutionMode;
 
         using var chunks = new InquiryBatchChunkReader<TItem>(items,
-            command.GetEffectiveChunkSize(_maxBatchSize, _maxParametersPerCommand), cancellationToken);
+            command.GetEffectiveChunkSize(_maxBatchSize, _maxParametersPerCommand, _batchCalibration), cancellationToken);
         if (!chunks.MoveNext(out var firstChunk))
         {
             return 0;
@@ -2103,7 +2107,7 @@ internal sealed class TransactedInquiryRequestPipeline : IInquiryRequestPipeline
                 _prepareEnabled,
                 _autoPrepareConfigured && command.PreferPrepareOnce,
                 _maxParametersPerCommand,
-                command, chunks, firstChunk, interceptedRows, interceptedChunk, cancellationToken).ConfigureAwait(false);
+                command, chunks, firstChunk, interceptedRows, interceptedChunk, cancellationToken, _batchCalibration).ConfigureAwait(false);
             executed = true;
             chunks.Dispose();
             RecordBatchCompletion(batchActivity, batchStartTimestamp, batchDbSystem, total);

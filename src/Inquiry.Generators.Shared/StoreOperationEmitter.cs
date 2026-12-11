@@ -2149,11 +2149,13 @@ internal static class StoreOperationEmitter
                 source.AppendLine("        },");
                 source.AppendLine("        global::System.Data.CommandType.Text,");
                 source.AppendLine("        bindChunk: null,");
+                source.AppendLine("        operationKind: global::Inquiry.Commands.InquiryBatchOperationKind.Insert,");
                 source.AppendLine("        preferPrepareOnce: true);");
             }
             else
             {
-                source.AppendLine("        });");
+                source.AppendLine("        },");
+                source.AppendLine("        operationKind: global::Inquiry.Commands.InquiryBatchOperationKind.Insert);");
             }
             source.AppendLine();
             return;
@@ -2174,7 +2176,8 @@ internal static class StoreOperationEmitter
             source.AppendLine($"        bindChunk: {binder}(_cmd, _items) =>");
             source.AppendLine("        {");
             EmitEntityArrayChunkBinder(source, entity, insertable, sqlBuilder, isInsert: true, indent: "            ");
-            source.AppendLine("        });");
+            source.AppendLine("        },");
+            source.AppendLine("        operationKind: global::Inquiry.Commands.InquiryBatchOperationKind.Insert);");
             source.AppendLine();
             return;
         }
@@ -2186,6 +2189,7 @@ internal static class StoreOperationEmitter
             EmitInsertRowBinder(source, entity, insertable, sqlBuilder, closingSuffix: ",");
             source.AppendLine("        global::System.Data.CommandType.Text,");
             source.AppendLine("        bindChunk: null,");
+            source.AppendLine("        operationKind: global::Inquiry.Commands.InquiryBatchOperationKind.Insert,");
             source.AppendLine("        preferPrepareOnce: true);");
             source.AppendLine();
             return;
@@ -2248,10 +2252,12 @@ internal static class StoreOperationEmitter
         {
             source.AppendLine($"        maxItemsPerCommand: {maxItemsPerCommand.ToString(System.Globalization.CultureInfo.InvariantCulture)},");
             source.AppendLine("        commandType: global::System.Data.CommandType.Text,");
+            source.AppendLine("        operationKind: global::Inquiry.Commands.InquiryBatchOperationKind.Insert,");
             source.AppendLine($"        setBasedMaxItemsPerCommand: {setBasedMaxItemsPerCommand.ToString(System.Globalization.CultureInfo.InvariantCulture)});");
         }
         else
         {
+            source.AppendLine("        operationKind: global::Inquiry.Commands.InquiryBatchOperationKind.Insert,");
             source.AppendLine($"        maxItemsPerCommand: {maxItemsPerCommand.ToString(System.Globalization.CultureInfo.InvariantCulture)});");
         }
         source.AppendLine();
@@ -2397,7 +2403,8 @@ internal static class StoreOperationEmitter
             {
                 source.AppendLine($"            {writeFilterBinder}(_cmd, _items.Count);");
             }
-            source.AppendLine("        });");
+            source.AppendLine("        },");
+            source.AppendLine("        operationKind: global::Inquiry.Commands.InquiryBatchOperationKind.Update);");
         }
         else if (useSetBasedChunk)
         {
@@ -2405,7 +2412,8 @@ internal static class StoreOperationEmitter
         }
         else
         {
-            source.AppendLine("        });");
+            source.AppendLine("        },");
+            source.AppendLine("        operationKind: global::Inquiry.Commands.InquiryBatchOperationKind.Update);");
         }
         source.AppendLine();
     }
@@ -2481,6 +2489,7 @@ internal static class StoreOperationEmitter
         source.AppendLine("        },");
         EmitSetBasedUpdateSelector(source, entity.Keys.AsImmutableArray());
         source.AppendLine($"        parametersPerItem: {parametersPerItem.ToString(System.Globalization.CultureInfo.InvariantCulture)},");
+        source.AppendLine("        operationKind: global::Inquiry.Commands.InquiryBatchOperationKind.Update,");
         source.AppendLine($"        maxItemsPerCommand: {maxItemsPerCommand.ToString(System.Globalization.CultureInfo.InvariantCulture)});");
     }
 

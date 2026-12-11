@@ -6,6 +6,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Offline batch strategy calibration (`InquiryBatchCalibrator`, `InquiryBatchCalibration`, `InquiryBatchCalibrationOptions`, `IInquiry.CalibrateBatchStrategiesAsync`, and `IInquiry.CalibrateBatchStrategiesToFileAsync`) measures each provider's available batch insert and update strategies across representative column and row counts using a temporary scratch table it creates and removes, and writes a reviewable versioned JSON file (`schemaVersion: 1`). Applications can load and validate the file at startup via `InquiryOptions.UseBatchCalibrationFile(...)` or `InquiryOptions.BatchCalibration`; without calibration output, Inquiry's shipped defaults apply unchanged. The batch operations guide documents when calibration helps, how to review the output, and how to revert.
+- `IInquiryConnectionFactory.ProviderId` (with a default interface implementation returning `null`) identifies built-in providers for calibration and startup validation.
+- `InquiryBatchOperationKind` tags generated `InquiryBatchCommand<TItem>` descriptors as insert or update operations.
+
+### Changed
+
+- `InquiryBatchCommand<TItem>` constructors now accept an optional `InquiryBatchOperationKind operationKind = InquiryBatchOperationKind.Unspecified` parameter so calibrated insert/update thresholds and chunk caps apply selectively. Recompile generated store assemblies against the updated runtime package.
+- Short `IN` lists now bind as power-of-two scalar parameters up to **128** integer values on SQL Server (with table-valued parameters; `InListBinding.Json` / `OPENJSON` keeps **16**) and **128** integer values on Oracle (up from 16 and 32). Short `IN` lists of **strings** (excluding `char`) now also bind as scalar parameters on **SQLite** (up to 4 values) and **MariaDB** (up to 8 values), where live parity across width, collation, case and trailing-space padding matches the collection transport; SQL Server, MySQL and Oracle keep the collection transport for strings. `InquiryInExpansion.TryBindScalarList` avoids enumerator boxing on arrays and `List<T>` and avoids scanning the SQL text twice for single-occurrence predicates. No code change is needed.
+- Pinned transitive `Microsoft.Bcl.Cryptography` to `10.0.16` to resolve NuGet advisory `GHSA-jhxf-6qff-p2jg`, and refreshed lockfiles and `eng/release-manifest.json`.
+
 ## [1.0.0-rc.3] - 2026-12-08
 
 ### Added

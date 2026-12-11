@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using Inquiry.Batching;
 using Inquiry.Connections;
 
 namespace Inquiry.Commands;
@@ -20,14 +21,15 @@ internal static class InquiryBatchCommandExecutor
         IReadOnlyList<TItem> firstChunk,
         Func<IReadOnlyList<TItem>, CancellationToken, Task<int>>? interceptedRows,
         Func<IReadOnlyList<TItem>, CancellationToken, Task<int>>? interceptedChunk,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        InquiryBatchCalibration? calibration = null)
     {
         if (interceptedRows is not null)
         {
             if (command.UseChunk is not null)
             {
                 return await ExecuteSelectableAsync(connection, transaction, connectionFactory, commandTimeoutSeconds,
-                    prepareEnabled, preferPrepareOnce, maxParametersPerCommand, executionMode, command, chunks, firstChunk, interceptedRows, interceptedChunk!, cancellationToken).ConfigureAwait(false);
+                    prepareEnabled, preferPrepareOnce, maxParametersPerCommand, executionMode, command, chunks, firstChunk, interceptedRows, interceptedChunk!, calibration, cancellationToken).ConfigureAwait(false);
             }
 
             return await ExecuteInterceptedAsync(chunks, firstChunk,
@@ -37,7 +39,7 @@ internal static class InquiryBatchCommandExecutor
         if (command.UseChunk is not null)
         {
             return await ExecuteSelectableAsync(connection, transaction, connectionFactory, commandTimeoutSeconds,
-                prepareEnabled, preferPrepareOnce, maxParametersPerCommand, executionMode, command, chunks, firstChunk, null, null, cancellationToken).ConfigureAwait(false);
+                prepareEnabled, preferPrepareOnce, maxParametersPerCommand, executionMode, command, chunks, firstChunk, null, null, calibration, cancellationToken).ConfigureAwait(false);
         }
 
         if (command.BindItem is null)
@@ -95,13 +97,14 @@ internal static class InquiryBatchCommandExecutor
         IReadOnlyList<TItem> firstChunk,
         Func<IReadOnlyList<TItem>, CancellationToken, Task<int>>? interceptedRows,
         Func<IReadOnlyList<TItem>, CancellationToken, Task<int>>? interceptedChunk,
+        InquiryBatchCalibration? calibration,
         CancellationToken cancellationToken)
     {
         var total = 0;
         var chunk = firstChunk;
         do
         {
-            if (command.ShouldUseChunk(chunk, maxParametersPerCommand))
+            if (command.ShouldUseChunk(chunk, maxParametersPerCommand, calibration))
             {
                 if (interceptedChunk is not null)
                 {

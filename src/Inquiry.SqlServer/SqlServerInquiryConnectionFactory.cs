@@ -34,6 +34,8 @@ internal sealed class SqlServerInquiryConnectionFactory : IInquiryConnectionFact
         return false;
     }
 
+    public string ProviderId => "sqlserver";
+
     private readonly DbDataSource? _dataSource;
     private readonly string _connectionString;
     private readonly string? _failoverConnectionString;

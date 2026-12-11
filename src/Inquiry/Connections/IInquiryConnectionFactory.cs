@@ -55,6 +55,13 @@ public interface IInquiryConnectionFactory
     /// </summary>
     bool SupportsBatchExecution => true;
 
+    /// <summary>
+    /// Gets the lowercase provider identifier (e.g. <c>"sqlite"</c>, <c>"sqlserver"</c>,
+    /// <c>"postgresql"</c>, <c>"mysql"</c>, <c>"mariadb"</c>, <c>"oracle"</c>), or
+    /// <see langword="null"/> for custom factories that do not declare one.
+    /// </summary>
+    string? ProviderId => null;
+
     /// <summary>Gets the provider-selected batch execution strategy.</summary>
     InquiryBatchExecutionMode BatchExecutionMode
         => SupportsBatchExecution ? InquiryBatchExecutionMode.DbBatch : InquiryBatchExecutionMode.ReusedCommand;

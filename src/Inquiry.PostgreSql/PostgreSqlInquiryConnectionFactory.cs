@@ -28,6 +28,8 @@ internal sealed class PostgreSqlInquiryConnectionFactory : IInquiryConnectionFac
     private static bool IsUniqueViolation(DbException exception)
         => exception is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation };
 
+    public string ProviderId => "postgresql";
+
     private readonly string _connectionString;
     private readonly string? _failoverConnectionString;
     private readonly RetryingConnectionOpener? _retryingOpener;
