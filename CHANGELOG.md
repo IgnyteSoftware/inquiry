@@ -6,8 +6,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.4] - 2026-12-11
+
 ### Added
 
+- `AcquireSessionAppLockAsync` on `IInquiry` in `Ignyte.Inquiry.SqlServer` takes a SQL Server application lock owned by a session instead of a transaction. It opens a dedicated connection through the configured `IInquiryConnectionFactory`, so access tokens, retry policies and Aspire connection strings apply, and returns a `SqlServerSessionAppLock` that releases the lock when it is disposed. Other queries and transactions keep running on their own connections while the lock is held. If acquiring or releasing the lock is interrupted, Inquiry clears the connection pool so a held lock never goes back into it. The transactions guide covers both lock owners.
+- SQL in a SQL Server `[InquiryQuery]` can declare local and table variables with `DECLARE @name ...`, including `TABLE (...)` variables and comma-separated declarations with initializers. Declared variables are not treated as method parameters. `INQ123` reports a declared variable whose name matches a method parameter, ignoring case, and `INQ120` still checks the columns that the final `SELECT` or `WITH` statement returns.
+- `[InquiryQuery]` methods accept collection parameters, such as `IEnumerable<T>`, `IReadOnlyList<T>`, `List<T>`, `T[]` and `HashSet<T>` of a supported scalar type, used as the only argument of `IN (@name)` or `NOT IN (@name)`. They bind the same way as generated `IN` predicates: a table-valued parameter or `OPENJSON` on SQL Server, `unnest` on PostgreSQL, `json_each` on SQLite, and `JSON_TABLE` on MySQL, MariaDB and Oracle, with short integer lists bound as scalar parameters. An empty or `null` collection makes `IN` match no rows and `NOT IN` match every row. `INQ123` reports a collection parameter used anywhere else in the SQL.
 - Offline batch strategy calibration (`InquiryBatchCalibrator`, `InquiryBatchCalibration`, `InquiryBatchCalibrationOptions`, `IInquiry.CalibrateBatchStrategiesAsync`, and `IInquiry.CalibrateBatchStrategiesToFileAsync`) measures each provider's available batch insert and update strategies across representative column and row counts using a temporary scratch table it creates and removes, and writes a reviewable versioned JSON file (`schemaVersion: 1`). Applications can load and validate the file at startup via `InquiryOptions.UseBatchCalibrationFile(...)` or `InquiryOptions.BatchCalibration`; without calibration output, Inquiry's shipped defaults apply unchanged. The batch operations guide documents when calibration helps, how to review the output, and how to revert.
 - `IInquiryConnectionFactory.ProviderId` (with a default interface implementation returning `null`) identifies built-in providers for calibration and startup validation.
 - `InquiryBatchOperationKind` tags generated `InquiryBatchCommand<TItem>` descriptors as insert or update operations.
@@ -17,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `InquiryBatchCommand<TItem>` constructors now accept an optional `InquiryBatchOperationKind operationKind = InquiryBatchOperationKind.Unspecified` parameter so calibrated insert/update thresholds and chunk caps apply selectively. Recompile generated store assemblies against the updated runtime package.
 - Short `IN` lists now bind as power-of-two scalar parameters up to **128** integer values on SQL Server (with table-valued parameters; `InListBinding.Json` / `OPENJSON` keeps **16**) and **128** integer values on Oracle (up from 16 and 32). Short `IN` lists of **strings** (excluding `char`) now also bind as scalar parameters on **SQLite** (up to 4 values) and **MariaDB** (up to 8 values), where live parity across width, collation, case and trailing-space padding matches the collection transport; SQL Server, MySQL and Oracle keep the collection transport for strings. `InquiryInExpansion.TryBindScalarList` avoids enumerator boxing on arrays and `List<T>` and avoids scanning the SQL text twice for single-occurrence predicates. No code change is needed.
 - Pinned transitive `Microsoft.Bcl.Cryptography` to `10.0.16` to resolve NuGet advisory `GHSA-jhxf-6qff-p2jg`, and refreshed lockfiles and `eng/release-manifest.json`.
+- Reads, transactions, telemetry and JSON array parameters do less work per call, and the source generator does less work on each edit. In the repository benchmarks, buffered and streamed reads of 100,000 rows take 0.90× and 0.83× the time of the hand-written ADO.NET baseline, down from 1.45× and 1.32×. Metrics add 200 B of allocation to a 10-row batch, down from 8.1 KB, JSON array parameters serialize 2.2 to 3.5 times faster, and an edit that does not touch the model costs the generator 33% to 80% less time. The public API is unchanged.
+- The packages depend on the 10.0.16 releases of the `Microsoft.Extensions.*`, `Microsoft.Data.Sqlite` and `System.Security.Cryptography.Pkcs` packages, up from 10.0.15. Where they use .NET 11 packages, which are `System.Configuration.ConfigurationManager` and the `net11.0` dependencies of the Aspire packages, they depend on 11.0.1, up from 11.0.0.
 
 ## [1.0.0-rc.3] - 2026-12-08
 
@@ -314,7 +321,8 @@ changelog and the immutable-tag ruleset; their artifacts remain on nuget.org.
 
 - The repository moved from a personal account to the [IgnyteSoftware](https://github.com/IgnyteSoftware) organization. Issue, pull-request, and documentation URLs now live under `github.com/IgnyteSoftware/inquiry`; the packages themselves are unaffected.
 
-[Unreleased]: https://github.com/IgnyteSoftware/inquiry/compare/v1.0.0-rc.3...HEAD
+[Unreleased]: https://github.com/IgnyteSoftware/inquiry/compare/v1.0.0-rc.4...HEAD
+[1.0.0-rc.4]: https://github.com/IgnyteSoftware/inquiry/compare/v1.0.0-rc.3...v1.0.0-rc.4
 [1.0.0-rc.3]: https://github.com/IgnyteSoftware/inquiry/compare/v1.0.0-rc.2...v1.0.0-rc.3
 [1.0.0-rc.2]: https://github.com/IgnyteSoftware/inquiry/compare/v1.0.0-rc.1...v1.0.0-rc.2
 [1.0.0-rc.1]: https://github.com/IgnyteSoftware/inquiry/compare/v1.0.0-preview.12...v1.0.0-rc.1
