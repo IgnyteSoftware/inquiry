@@ -7,10 +7,10 @@
       "id": "Ignyte.Inquiry",
       "project": "src/Inquiry/Inquiry.csproj",
       "dependencies": {
-        "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15",
-        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.15",
-        "Microsoft.Extensions.Logging.Abstractions": "10.0.15"
+        "Microsoft.Extensions.Configuration.Abstractions": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.16",
+        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.16",
+        "Microsoft.Extensions.Logging.Abstractions": "10.0.16"
       },
       "libTfms": [
         "net10.0",
@@ -31,14 +31,14 @@
       "project": "src/Inquiry.Aspire/Inquiry.Aspire.csproj",
       "dependencies": {
         "Ignyte.Inquiry": "[1.0.0]",
-        "Microsoft.Extensions.Configuration": "10.0.15",
-        "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15",
-        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.15",
-        "Microsoft.Extensions.Hosting.Abstractions": "10.0.15",
-        "Microsoft.Extensions.Logging": "10.0.15",
-        "Microsoft.Extensions.Logging.Abstractions": "10.0.15",
+        "Microsoft.Extensions.Configuration": "10.0.16",
+        "Microsoft.Extensions.Configuration.Abstractions": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.16",
+        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.16",
+        "Microsoft.Extensions.Hosting.Abstractions": "10.0.16",
+        "Microsoft.Extensions.Logging": "10.0.16",
+        "Microsoft.Extensions.Logging.Abstractions": "10.0.16",
         "OpenTelemetry.Extensions.Hosting": "1.21.0"
       },
       "libTfms": [
@@ -57,10 +57,10 @@
       },
       "tfmDependencyVersions": {
         "net11.0": {
-          "Microsoft.Extensions.Configuration": "11.0.0",
-          "Microsoft.Extensions.DependencyInjection": "11.0.0",
-          "Microsoft.Extensions.Diagnostics.HealthChecks": "11.0.0",
-          "Microsoft.Extensions.Logging": "11.0.0"
+          "Microsoft.Extensions.Configuration": "11.0.1",
+          "Microsoft.Extensions.DependencyInjection": "11.0.1",
+          "Microsoft.Extensions.Diagnostics.HealthChecks": "11.0.1",
+          "Microsoft.Extensions.Logging": "11.0.1"
         }
       }
     },
@@ -70,13 +70,13 @@
       "dependencies": {
         "Ignyte.Inquiry.Aspire": "[1.0.0]",
         "Ignyte.Inquiry.MariaDb": "[1.0.0]",
-        "Microsoft.Extensions.Configuration": "10.0.15",
-        "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15",
-        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.15",
-        "Microsoft.Extensions.Logging": "10.0.15",
-        "Microsoft.Extensions.Logging.Abstractions": "10.0.15",
+        "Microsoft.Extensions.Configuration": "10.0.16",
+        "Microsoft.Extensions.Configuration.Abstractions": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.16",
+        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.16",
+        "Microsoft.Extensions.Logging": "10.0.16",
+        "Microsoft.Extensions.Logging.Abstractions": "10.0.16",
         "MySqlConnector": "3.0.0"
       },
       "libTfms": [
@@ -94,10 +94,10 @@
       },
       "tfmDependencyVersions": {
         "net11.0": {
-          "Microsoft.Extensions.Configuration": "11.0.0",
-          "Microsoft.Extensions.DependencyInjection": "11.0.0",
-          "Microsoft.Extensions.Diagnostics.HealthChecks": "11.0.0",
-          "Microsoft.Extensions.Logging": "11.0.0"
+          "Microsoft.Extensions.Configuration": "11.0.1",
+          "Microsoft.Extensions.DependencyInjection": "11.0.1",
+          "Microsoft.Extensions.Diagnostics.HealthChecks": "11.0.1",
+          "Microsoft.Extensions.Logging": "11.0.1"
         }
       }
     },
@@ -107,13 +107,13 @@
       "dependencies": {
         "Ignyte.Inquiry.Aspire": "[1.0.0]",
         "Ignyte.Inquiry.MySql": "[1.0.0]",
-        "Microsoft.Extensions.Configuration": "10.0.15",
-        "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15",
-        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.15",
-        "Microsoft.Extensions.Logging": "10.0.15",
-        "Microsoft.Extensions.Logging.Abstractions": "10.0.15",
+        "Microsoft.Extensions.Configuration": "10.0.16",
+        "Microsoft.Extensions.Configuration.Abstractions": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.16",
+        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.16",
+        "Microsoft.Extensions.Logging": "10.0.16",
+        "Microsoft.Extensions.Logging.Abstractions": "10.0.16",
         "MySqlConnector": "3.0.0"
       },
       "libTfms": [
@@ -131,10 +131,10 @@
       },
       "tfmDependencyVersions": {
         "net11.0": {
-          "Microsoft.Extensions.Configuration": "11.0.0",
-          "Microsoft.Extensions.DependencyInjection": "11.0.0",
-          "Microsoft.Extensions.Diagnostics.HealthChecks": "11.0.0",
-          "Microsoft.Extensions.Logging": "11.0.0"
+          "Microsoft.Extensions.Configuration": "11.0.1",
+          "Microsoft.Extensions.DependencyInjection": "11.0.1",
+          "Microsoft.Extensions.Diagnostics.HealthChecks": "11.0.1",
+          "Microsoft.Extensions.Logging": "11.0.1"
         }
       }
     },
@@ -144,16 +144,16 @@
       "dependencies": {
         "Ignyte.Inquiry.Aspire": "[1.0.0]",
         "Ignyte.Inquiry.Oracle": "[1.0.0]",
-        "Microsoft.Extensions.Configuration": "10.0.15",
-        "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15",
-        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.15",
-        "Microsoft.Extensions.Logging": "10.0.15",
-        "Microsoft.Extensions.Logging.Abstractions": "10.0.15",
+        "Microsoft.Extensions.Configuration": "10.0.16",
+        "Microsoft.Extensions.Configuration.Abstractions": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.16",
+        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.16",
+        "Microsoft.Extensions.Logging": "10.0.16",
+        "Microsoft.Extensions.Logging.Abstractions": "10.0.16",
         "Oracle.ManagedDataAccess.Core": "23.26.401",
-        "System.Configuration.ConfigurationManager": "11.0.0",
-        "System.Security.Cryptography.Pkcs": "10.0.15"
+        "System.Configuration.ConfigurationManager": "11.0.1",
+        "System.Security.Cryptography.Pkcs": "10.0.16"
       },
       "libTfms": [
         "net10.0",
@@ -170,10 +170,10 @@
       },
       "tfmDependencyVersions": {
         "net11.0": {
-          "Microsoft.Extensions.Configuration": "11.0.0",
-          "Microsoft.Extensions.DependencyInjection": "11.0.0",
-          "Microsoft.Extensions.Diagnostics.HealthChecks": "11.0.0",
-          "Microsoft.Extensions.Logging": "11.0.0"
+          "Microsoft.Extensions.Configuration": "11.0.1",
+          "Microsoft.Extensions.DependencyInjection": "11.0.1",
+          "Microsoft.Extensions.Diagnostics.HealthChecks": "11.0.1",
+          "Microsoft.Extensions.Logging": "11.0.1"
         }
       }
     },
@@ -183,13 +183,13 @@
       "dependencies": {
         "Ignyte.Inquiry.Aspire": "[1.0.0]",
         "Ignyte.Inquiry.PostgreSql": "[1.0.0]",
-        "Microsoft.Extensions.Configuration": "10.0.15",
-        "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15",
-        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.15",
-        "Microsoft.Extensions.Logging": "10.0.15",
-        "Microsoft.Extensions.Logging.Abstractions": "10.0.15",
+        "Microsoft.Extensions.Configuration": "10.0.16",
+        "Microsoft.Extensions.Configuration.Abstractions": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.16",
+        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.16",
+        "Microsoft.Extensions.Logging": "10.0.16",
+        "Microsoft.Extensions.Logging.Abstractions": "10.0.16",
         "Npgsql": "10.0.4"
       },
       "libTfms": [
@@ -207,10 +207,10 @@
       },
       "tfmDependencyVersions": {
         "net11.0": {
-          "Microsoft.Extensions.Configuration": "11.0.0",
-          "Microsoft.Extensions.DependencyInjection": "11.0.0",
-          "Microsoft.Extensions.Diagnostics.HealthChecks": "11.0.0",
-          "Microsoft.Extensions.Logging": "11.0.0"
+          "Microsoft.Extensions.Configuration": "11.0.1",
+          "Microsoft.Extensions.DependencyInjection": "11.0.1",
+          "Microsoft.Extensions.Diagnostics.HealthChecks": "11.0.1",
+          "Microsoft.Extensions.Logging": "11.0.1"
         }
       }
     },
@@ -220,14 +220,14 @@
       "dependencies": {
         "Ignyte.Inquiry.Aspire": "[1.0.0]",
         "Ignyte.Inquiry.Sqlite": "[1.0.0]",
-        "Microsoft.Data.Sqlite": "10.0.15",
-        "Microsoft.Extensions.Configuration": "10.0.15",
-        "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15",
-        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.15",
-        "Microsoft.Extensions.Logging": "10.0.15",
-        "Microsoft.Extensions.Logging.Abstractions": "10.0.15",
+        "Microsoft.Data.Sqlite": "10.0.16",
+        "Microsoft.Extensions.Configuration": "10.0.16",
+        "Microsoft.Extensions.Configuration.Abstractions": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.16",
+        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.16",
+        "Microsoft.Extensions.Logging": "10.0.16",
+        "Microsoft.Extensions.Logging.Abstractions": "10.0.16",
         "SQLitePCLRaw.lib.e_sqlite3": "3.53.3"
       },
       "libTfms": [
@@ -245,10 +245,10 @@
       },
       "tfmDependencyVersions": {
         "net11.0": {
-          "Microsoft.Extensions.Configuration": "11.0.0",
-          "Microsoft.Extensions.DependencyInjection": "11.0.0",
-          "Microsoft.Extensions.Diagnostics.HealthChecks": "11.0.0",
-          "Microsoft.Extensions.Logging": "11.0.0"
+          "Microsoft.Extensions.Configuration": "11.0.1",
+          "Microsoft.Extensions.DependencyInjection": "11.0.1",
+          "Microsoft.Extensions.Diagnostics.HealthChecks": "11.0.1",
+          "Microsoft.Extensions.Logging": "11.0.1"
         }
       }
     },
@@ -260,15 +260,15 @@
         "Ignyte.Inquiry.SqlServer": "[1.0.0]",
         "Microsoft.Bcl.Cryptography": "10.0.16",
         "Microsoft.Data.SqlClient": "8.0.0",
-        "Microsoft.Extensions.Configuration": "10.0.15",
-        "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15",
-        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.15",
-        "Microsoft.Extensions.Logging": "10.0.15",
-        "Microsoft.Extensions.Logging.Abstractions": "10.0.15",
-        "System.Configuration.ConfigurationManager": "11.0.0",
-        "System.Security.Cryptography.Pkcs": "10.0.15"
+        "Microsoft.Extensions.Configuration": "10.0.16",
+        "Microsoft.Extensions.Configuration.Abstractions": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.16",
+        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.16",
+        "Microsoft.Extensions.Logging": "10.0.16",
+        "Microsoft.Extensions.Logging.Abstractions": "10.0.16",
+        "System.Configuration.ConfigurationManager": "11.0.1",
+        "System.Security.Cryptography.Pkcs": "10.0.16"
       },
       "libTfms": [
         "net10.0",
@@ -285,10 +285,10 @@
       },
       "tfmDependencyVersions": {
         "net11.0": {
-          "Microsoft.Extensions.Configuration": "11.0.0",
-          "Microsoft.Extensions.DependencyInjection": "11.0.0",
-          "Microsoft.Extensions.Diagnostics.HealthChecks": "11.0.0",
-          "Microsoft.Extensions.Logging": "11.0.0"
+          "Microsoft.Extensions.Configuration": "11.0.1",
+          "Microsoft.Extensions.DependencyInjection": "11.0.1",
+          "Microsoft.Extensions.Diagnostics.HealthChecks": "11.0.1",
+          "Microsoft.Extensions.Logging": "11.0.1"
         }
       }
     },
@@ -297,10 +297,10 @@
       "project": "src/Inquiry.AspNetCore/Inquiry.AspNetCore.csproj",
       "dependencies": {
         "Ignyte.Inquiry": "[1.0.0]",
-        "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15",
-        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.15",
-        "Microsoft.Extensions.Logging.Abstractions": "10.0.15"
+        "Microsoft.Extensions.Configuration.Abstractions": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.16",
+        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.16",
+        "Microsoft.Extensions.Logging.Abstractions": "10.0.16"
       },
       "libTfms": [
         "net10.0",
@@ -330,11 +330,11 @@
       "project": "src/Inquiry.Sqlite/Inquiry.Sqlite.csproj",
       "dependencies": {
         "Ignyte.Inquiry": "[1.0.0]",
-        "Microsoft.Data.Sqlite": "10.0.15",
-        "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15",
-        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.15",
-        "Microsoft.Extensions.Logging.Abstractions": "10.0.15",
+        "Microsoft.Data.Sqlite": "10.0.16",
+        "Microsoft.Extensions.Configuration.Abstractions": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.16",
+        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.16",
+        "Microsoft.Extensions.Logging.Abstractions": "10.0.16",
         "SQLitePCLRaw.lib.e_sqlite3": "3.53.3"
       },
       "libTfms": [
@@ -360,12 +360,12 @@
       "dependencies": {
         "Ignyte.Inquiry": "[1.0.0]",
         "Ignyte.Inquiry.Sqlite": "[1.0.0]",
-        "Microsoft.Data.Sqlite": "10.0.15",
-        "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15",
-        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.15",
-        "Microsoft.Extensions.Logging.Abstractions": "10.0.15",
+        "Microsoft.Data.Sqlite": "10.0.16",
+        "Microsoft.Extensions.Configuration.Abstractions": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.16",
+        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.16",
+        "Microsoft.Extensions.Logging.Abstractions": "10.0.16",
         "SQLitePCLRaw.lib.e_sqlite3": "3.53.3"
       },
       "libTfms": [
@@ -389,12 +389,12 @@
         "Ignyte.Inquiry": "[1.0.0]",
         "Microsoft.Bcl.Cryptography": "10.0.16",
         "Microsoft.Data.SqlClient": "8.0.0",
-        "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15",
-        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.15",
-        "Microsoft.Extensions.Logging.Abstractions": "10.0.15",
-        "System.Configuration.ConfigurationManager": "11.0.0",
-        "System.Security.Cryptography.Pkcs": "10.0.15"
+        "Microsoft.Extensions.Configuration.Abstractions": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.16",
+        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.16",
+        "Microsoft.Extensions.Logging.Abstractions": "10.0.16",
+        "System.Configuration.ConfigurationManager": "11.0.1",
+        "System.Security.Cryptography.Pkcs": "10.0.16"
       },
       "libTfms": [
         "net10.0",
@@ -418,10 +418,10 @@
       "project": "src/Inquiry.PostgreSql/Inquiry.PostgreSql.csproj",
       "dependencies": {
         "Ignyte.Inquiry": "[1.0.0]",
-        "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15",
-        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.15",
-        "Microsoft.Extensions.Logging.Abstractions": "10.0.15",
+        "Microsoft.Extensions.Configuration.Abstractions": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.16",
+        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.16",
+        "Microsoft.Extensions.Logging.Abstractions": "10.0.16",
         "Npgsql": "10.0.4"
       },
       "libTfms": [
@@ -446,10 +446,10 @@
       "project": "src/Inquiry.MySql/Inquiry.MySql.csproj",
       "dependencies": {
         "Ignyte.Inquiry": "[1.0.0]",
-        "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15",
-        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.15",
-        "Microsoft.Extensions.Logging.Abstractions": "10.0.15",
+        "Microsoft.Extensions.Configuration.Abstractions": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.16",
+        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.16",
+        "Microsoft.Extensions.Logging.Abstractions": "10.0.16",
         "MySqlConnector": "3.0.0"
       },
       "libTfms": [
@@ -474,10 +474,10 @@
       "project": "src/Inquiry.MariaDb/Inquiry.MariaDb.csproj",
       "dependencies": {
         "Ignyte.Inquiry": "[1.0.0]",
-        "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15",
-        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.15",
-        "Microsoft.Extensions.Logging.Abstractions": "10.0.15",
+        "Microsoft.Extensions.Configuration.Abstractions": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.16",
+        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.16",
+        "Microsoft.Extensions.Logging.Abstractions": "10.0.16",
         "MySqlConnector": "3.0.0"
       },
       "libTfms": [
@@ -502,13 +502,13 @@
       "project": "src/Inquiry.Oracle/Inquiry.Oracle.csproj",
       "dependencies": {
         "Ignyte.Inquiry": "[1.0.0]",
-        "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15",
-        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.15",
-        "Microsoft.Extensions.Logging.Abstractions": "10.0.15",
+        "Microsoft.Extensions.Configuration.Abstractions": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.16",
+        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.16",
+        "Microsoft.Extensions.Logging.Abstractions": "10.0.16",
         "Oracle.ManagedDataAccess.Core": "23.26.401",
-        "System.Configuration.ConfigurationManager": "11.0.0",
-        "System.Security.Cryptography.Pkcs": "10.0.15"
+        "System.Configuration.ConfigurationManager": "11.0.1",
+        "System.Security.Cryptography.Pkcs": "10.0.16"
       },
       "libTfms": [
         "net10.0",
@@ -532,11 +532,11 @@
       "project": "src/Inquiry.Interceptors/Inquiry.Interceptors.csproj",
       "dependencies": {
         "Ignyte.Inquiry": "[1.0.0]",
-        "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15",
-        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.15",
-        "Microsoft.Extensions.Logging.Abstractions": "10.0.15"
+        "Microsoft.Extensions.Configuration.Abstractions": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.16",
+        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.16",
+        "Microsoft.Extensions.Logging.Abstractions": "10.0.16"
       },
       "libTfms": [
         "net10.0",
@@ -559,14 +559,14 @@
         "Ignyte.Inquiry": "[1.0.0]",
         "Microsoft.Bcl.Cryptography": "10.0.16",
         "Microsoft.Data.SqlClient": "8.0.0",
-        "Microsoft.Extensions.Configuration.Abstractions": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection": "10.0.15",
-        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15",
-        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.15",
-        "Microsoft.Extensions.Logging.Abstractions": "10.0.15",
+        "Microsoft.Extensions.Configuration.Abstractions": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection": "10.0.16",
+        "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.16",
+        "Microsoft.Extensions.Diagnostics.HealthChecks": "10.0.16",
+        "Microsoft.Extensions.Logging.Abstractions": "10.0.16",
         "Respawn": "7.0.0",
-        "System.Configuration.ConfigurationManager": "11.0.0",
-        "System.Security.Cryptography.Pkcs": "10.0.15"
+        "System.Configuration.ConfigurationManager": "11.0.1",
+        "System.Security.Cryptography.Pkcs": "10.0.16"
       },
       "libTfms": [
         "net10.0",
