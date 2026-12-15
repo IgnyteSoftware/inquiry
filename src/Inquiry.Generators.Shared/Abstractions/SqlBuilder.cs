@@ -39,6 +39,8 @@ public abstract class SqlBuilder
 {
     public abstract string DialectName { get; }
     public abstract string ProviderId { get; }
+
+    internal virtual bool PreserveKeyOffset => false;
     protected virtual SqlExpressionCommentPolicy ComputedExpressionCommentPolicy => SqlExpressionCommentPolicy.Standard;
 
     public virtual IReadOnlyList<string> ValidateComputedExpression(string expression)
@@ -468,12 +470,22 @@ public abstract class SqlBuilder
     internal virtual string BuildSelectAllSql(SqlBuildContext context, bool distinct = false)
         => (distinct ? "SELECT DISTINCT " : "SELECT ") + context.SelectColumns + " FROM " + FromTable(context) + WhereSuffix(context.ActiveRowPredicate);
 
-    internal string BuildSelectAllFilteredSql(
+    internal virtual bool ProjectRelationKey(ColumnData column) => false;
+
+    internal virtual string BuildSelectAllFilteredSql(
         SqlBuildContext childContext,
-        string childFilterColumnName,
+        ColumnData childFilter,
         SqlBuildContext parentContext,
-        string parentKeyColumnName)
+        string parentKeyColumnName,
+        bool collection,
+        bool byKey = false)
     {
+        if (byKey)
+        {
+            return BuildSelectByFieldSql(childContext, new[] { childFilter });
+        }
+
+        var childFilterColumnName = childFilter.ColumnName;
         var subquery = "SELECT " + QuoteIdentifier(parentKeyColumnName)
             + " FROM " + parentContext.Table
             + WhereSuffix(parentContext.ActiveRowPredicate);

@@ -1,5 +1,6 @@
 using Inquiry.Generators;
 using Inquiry.Generators.Abstractions;
+using Inquiry.Generators.Models;
 
 namespace Inquiry.Sqlite.Analyzer;
 
@@ -12,6 +13,8 @@ internal sealed class SqliteSqlBuilder : SqlBuilder
 
     public override string DialectName => "Sqlite";
     public override string ProviderId => "sqlite";
+    internal override bool PreserveKeyOffset => true;
+
     // Measured for #509/#562: scalar parameters beat json_each up to 4 values for integers and strings; json_each wins from 8.
     public override int ScalarInListMaxLength => 4;
 
@@ -36,6 +39,43 @@ internal sealed class SqliteSqlBuilder : SqlBuilder
         BracketIdentifiers = true,
         BacktickIdentifiers = true,
     };
+
+    internal override bool ProjectRelationKey(ColumnData column)
+        => column.Type.SpecialType == Microsoft.CodeAnalysis.SpecialType.System_String && column.Converter is null;
+
+    internal override string BuildSelectAllFilteredSql(
+        SqlBuildContext childContext,
+        ColumnData childFilter,
+        SqlBuildContext parentContext,
+        string parentKeyColumnName,
+        bool collection,
+        bool byKey = false)
+    {
+        if (!ProjectRelationKey(childFilter))
+        {
+            return base.BuildSelectAllFilteredSql(childContext, childFilter, parentContext, parentKeyColumnName, collection, byKey);
+        }
+
+        var key = QuoteIdentifier(parentKeyColumnName);
+        var parentKey = "p." + key;
+        var childKey = "c." + QuoteIdentifier(childFilter.ColumnName);
+        var match = collection ? parentKey + " = " + childKey : childKey + " = " + parentKey;
+        var parent = collection
+            ? parentContext.Table
+            : "(SELECT DISTINCT " + key + " COLLATE BINARY AS " + key + " FROM " + parentContext.Table
+                + WhereSuffix(parentContext.ActiveRowPredicate) + ")";
+        var where = childContext.QualifyActiveRowPredicate("c");
+        if (collection)
+        {
+            where = AppendWhere(where, byKey
+                ? parentKey + " = " + ParameterName(childFilter.PropertyName)
+                : parentContext.QualifyActiveRowPredicate("p"));
+        }
+
+        var columns = childContext.Columns.Select(c => "c." + QuoteIdentifier(c.ColumnName));
+        return "SELECT " + string.Join(", ", columns) + (byKey ? string.Empty : ", " + parentKey)
+            + " FROM " + childContext.Table + " c JOIN " + parent + " p ON " + match + WhereSuffix(where);
+    }
 
     public override string BuildSelectByKeySql(SqlBuildContext context)
         => "SELECT " + context.SelectColumns + " FROM " + context.Table + " WHERE " + AppendWhere(context.KeyWhereClause, context.ActiveRowPredicate);

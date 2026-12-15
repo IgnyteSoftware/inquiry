@@ -1,6 +1,6 @@
 # Eager loading
 
-Pull related entities alongside a parent with `[InquirySelectOneByKeyEager]` (one entity by key) or `[InquirySelectAllEager]` (all rows). The parent `SELECT` and every relation `SELECT` are batched into **a single multi-result-set command — one round trip** — and stitched in memory. It is a separate-`SELECT` strategy rather than a JOIN, so no parent column is duplicated across child rows. By default, an eager method loads every navigation property declared with `[InquiryRelation]` or `[InquiryManyToMany]` on the entity. To load only some of them, name them with [`[InquiryInclude]`](#load-only-some-relations).
+Pull related entities alongside a parent with `[InquirySelectOneByKeyEager]` (one entity by key) or `[InquirySelectAllEager]` (all rows). The parent `SELECT` and every relation `SELECT` are batched into **a single multi-result-set command — one round trip** — and stitched in memory. Each relation has its own result set, so the full parent row is read only once. By default, an eager method loads every navigation property declared with `[InquiryRelation]` or `[InquiryManyToMany]` on the entity. To load only some of them, name them with [`[InquiryInclude]`](#load-only-some-relations).
 
 ## You write
 
@@ -114,7 +114,9 @@ The foreign key is named by its **C# property name, matched exactly**. The colum
 - **`INQ104`** — the foreign key and the key it references store values differently, so the join could never match: an enum stored as text against the same enum (or any number) stored as a number, or two different value converters. Joining across different converters is not supported in 1.0; map both columns the same way. A converter on one side only is an error in one case: on PostgreSQL, a `uuid` column against a text column, such as a `Guid` converted to `string` against a plain `Guid`, unless either column has an explicit `SqlType`. Other one-sided converters are not errors, because whether the stored values match depends on the provider and the converter; typed IDs converted to `int` with a plain integer foreign key stay valid.
 - **`INQ124`** (warning) — one key column converts an enum to a numeric type and the other stores the same enum with no converter. If the converter stores other numbers than the enum's own, the relation misses related rows. Put the same converter on both columns, or suppress the warning when the converter keeps the numbers.
 
-`byte[]` keys compare by value when related rows are matched in memory.
+`byte[]` keys compare by value when related rows are matched in memory. SQLite keeps the offset in `DateTimeOffset` keys, so two stored timestamps at the same instant with different offsets remain distinct.
+
+For direct relations with plain string keys on SQLite, the relation query uses the referenced column’s collation. A reference is fetched once per distinct foreign-key spelling, even when many parents use the same spelling.
 
 ## Limitations
 
