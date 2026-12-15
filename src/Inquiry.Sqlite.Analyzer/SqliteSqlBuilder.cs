@@ -12,6 +12,8 @@ internal sealed class SqliteSqlBuilder : SqlBuilder
 
     public override string DialectName => "Sqlite";
     public override string ProviderId => "sqlite";
+    internal override bool PreserveKeyOffset => true;
+
     // Measured for #509/#562: scalar parameters beat json_each up to 4 values for integers and strings; json_each wins from 8.
     public override int ScalarInListMaxLength => 4;
 

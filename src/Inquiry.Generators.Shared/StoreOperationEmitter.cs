@@ -3074,6 +3074,29 @@ internal static class StoreOperationEmitter
         // dropping them there costs a few amortized rehashes and removes two over-allocations.
         var dictCapacity = useGrid ? string.Empty : "_entities.Count";
 
+        bool PreserveOffset(TypeData type)
+            => sqlBuilder.PreserveKeyOffset && type.NonNullableDisplayName == "global::System.DateTimeOffset";
+
+        string DictionaryKeyType(TypeData type)
+        {
+            if (PreserveOffset(type))
+            {
+                return "(long, global::System.TimeSpan)";
+            }
+
+            return type.IsByteArray ? "string" : type.NonNullableDisplayName;
+        }
+
+        string DictionaryKeyValue(TypeData type, string value)
+        {
+            if (PreserveOffset(type))
+            {
+                return $"({value}.Ticks, {value}.Offset)";
+            }
+
+            return type.IsByteArray ? $"global::System.Convert.ToBase64String({value})" : value;
+        }
+
         void AppendChildGrouping()
         {
             foreach (var relation in emittedRelations)
@@ -3105,7 +3128,7 @@ internal static class StoreOperationEmitter
                     // shape leaves every existing generated store unchanged.
                     var childKeyType = childKeys.Count == 1
                         ? DictionaryKeyType(childKeys[0].Type)
-                        : "(" + string.Join(", ", childKeys.AsImmutableArray().Select(static k => DictionaryKeyType(k.Type))) + ")";
+                        : "(" + string.Join(", ", childKeys.AsImmutableArray().Select(k => DictionaryKeyType(k.Type))) + ")";
 
                     source.AppendLine($"        var _childByKey_{relation.PropertyName} = new global::System.Collections.Generic.Dictionary<{childKeyType}, {childType}>({dictCapacity});");
                     AppendChildLoopOpen("_c", childType, childStructMat, $"{fieldName}_All{relationSqlSuffix}");
@@ -3209,8 +3232,13 @@ internal static class StoreOperationEmitter
                     var fkKeyType = childFkColumn is null ? "object" : DictionaryKeyType(childFkColumn.Type);
 
                     source.AppendLine($"        var _grouped_{relation.PropertyName} = new global::System.Collections.Generic.Dictionary<{fkKeyType}, global::System.Collections.Generic.List<{childType}>>({dictCapacity});");
-                    AppendChildLoopOpen("_c", childType, childStructMat, $"{fieldName}_All{relationSqlSuffix}");
-                    if (childFkNullable)
+                    var projectKey = childFkColumn is not null && sqlBuilder.ProjectRelationKey(childFkColumn);
+                    AppendRelationLoop("_c", projectKey);
+                    if (projectKey)
+                    {
+                        source.AppendLine($"            var _fkVal = reader.GetString({childEntity.Columns.Count});");
+                    }
+                    else if (childFkNullable)
                     {
                         source.AppendLine($"            if (_c.{relation.ForeignKeyProperty} is null) {skipRow};");
                         source.AppendLine($"            var _fkVal = {DictionaryKeyValue(childFkColumn!.Type, NonNullableValueExpression(childFkColumn.Type, $"_c.{relation.ForeignKeyProperty}"))};");
@@ -3235,13 +3263,31 @@ internal static class StoreOperationEmitter
                     var parentKeyType = DictionaryKeyType(childEntity.Keys[0].Type);
 
                     source.AppendLine($"        var _parents_{relation.PropertyName} = new global::System.Collections.Generic.Dictionary<{parentKeyType}, {childType}>({dictCapacity});");
-                    AppendChildLoopOpen("_p", childType, childStructMat, $"{fieldName}_All{relationSqlSuffix}");
+                    var projectKey = sqlBuilder.ProjectRelationKey(childEntity.Keys[0]);
+                    AppendRelationLoop("_p", projectKey);
                     if (childKeyNullable)
                     {
                         source.AppendLine($"            if (_p.{relatedKeyProperty} is null) {skipRow};");
                     }
-                    source.AppendLine($"            _parents_{relation.PropertyName}[{DictionaryKeyValue(childEntity.Keys[0].Type, childKeyNullable ? NonNullableValueExpression(childEntity.Keys[0].Type, $"_p.{relatedKeyProperty}") : $"_p.{relatedKeyProperty}")}] = _p;");
+                    var key = projectKey
+                        ? $"reader.GetString({childEntity.Columns.Count})"
+                        : DictionaryKeyValue(childEntity.Keys[0].Type, NonNullableValueExpression(childEntity.Keys[0].Type, $"_p.{relatedKeyProperty}"));
+                    source.AppendLine($"            _parents_{relation.PropertyName}[{key}] = _p;");
                     AppendChildLoopClose();
+                }
+
+                void AppendRelationLoop(string variable, bool projectKey)
+                {
+                    if (projectKey)
+                    {
+                        source.AppendLine("        await _grid.ReadRowsAsync(reader =>");
+                        source.AppendLine("        {");
+                        source.AppendLine($"            var {variable} = default({childStructMat}).Materialize(reader);");
+                    }
+                    else
+                    {
+                        AppendChildLoopOpen(variable, childType, childStructMat, $"{fieldName}_All{relationSqlSuffix}");
+                    }
                 }
             }
         }
@@ -3959,27 +4005,6 @@ internal static class StoreOperationEmitter
 
     private static ColumnData? FindColumn(EntityData entity, string propertyName)
         => StoreProcessor.FindRelationColumn(entity, propertyName);
-
-    /// <summary>
-    /// The dictionary key type an eager loader uses for a key component. A <c>byte[]</c> key becomes its
-    /// Base64 text.
-    /// </summary>
-    /// <remarks>
-    /// Arrays compare by reference, so two equal keys read from different rows never matched, and links
-    /// the database returned were dropped. Base64 text compares by value and is unique per byte sequence.
-    /// </remarks>
-    private static string DictionaryKeyType(TypeData type)
-        => type.IsByteArray ? "string" : type.NonNullableDisplayName;
-
-    /// <summary>
-    /// Converts a non-null value for a dictionary whose key column has <paramref name="dictionaryKeyType"/>.
-    /// </summary>
-    /// <remarks>
-    /// The dictionary's key type decides, not the value's own column, so a value that converts implicitly
-    /// to the key type still does.
-    /// </remarks>
-    private static string DictionaryKeyValue(TypeData dictionaryKeyType, string nonNullableValue)
-        => dictionaryKeyType.IsByteArray ? $"global::System.Convert.ToBase64String({nonNullableValue})" : nonNullableValue;
 
     private static IEnumerable<ParameterData> Take(EquatableArray<ParameterData> parameters, int count)
     {

@@ -39,6 +39,8 @@ public abstract class SqlBuilder
 {
     public abstract string DialectName { get; }
     public abstract string ProviderId { get; }
+
+    internal virtual bool PreserveKeyOffset => false;
     protected virtual SqlExpressionCommentPolicy ComputedExpressionCommentPolicy => SqlExpressionCommentPolicy.Standard;
 
     public virtual IReadOnlyList<string> ValidateComputedExpression(string expression)
@@ -468,12 +470,40 @@ public abstract class SqlBuilder
     internal virtual string BuildSelectAllSql(SqlBuildContext context, bool distinct = false)
         => (distinct ? "SELECT DISTINCT " : "SELECT ") + context.SelectColumns + " FROM " + FromTable(context) + WhereSuffix(context.ActiveRowPredicate);
 
+    internal bool ProjectRelationKey(ColumnData column)
+        => SupportsMultiResultBatch && column.Type.SpecialType == SpecialType.System_String && column.Converter is null;
+
     internal string BuildSelectAllFilteredSql(
         SqlBuildContext childContext,
-        string childFilterColumnName,
+        ColumnData childFilter,
         SqlBuildContext parentContext,
-        string parentKeyColumnName)
+        string parentKeyColumnName,
+        bool collection,
+        bool byKey = false)
     {
+        var childFilterColumnName = childFilter.ColumnName;
+        if (byKey && !ProjectRelationKey(childFilter))
+        {
+            return BuildSelectByFieldSql(childContext, new[] { childFilter });
+        }
+
+        if (ProjectRelationKey(childFilter))
+        {
+            var child = QuoteIdentifier("__c");
+            var parent = QuoteIdentifier("__p");
+            var parentKey = parent + "." + QuoteIdentifier(parentKeyColumnName);
+            var childKey = child + "." + QuoteIdentifier(childFilterColumnName);
+            var match = collection ? parentKey + " = " + childKey : childKey + " = " + parentKey;
+            var columns = childContext.Columns.Select(c => child + "." + QuoteIdentifier(c.ColumnName));
+            var parentPredicate = byKey
+                ? parentKey + " = " + ParameterName(childFilter.PropertyName)
+                : parentContext.QualifyActiveRowPredicate(parent);
+            return "SELECT " + string.Join(", ", columns) + (byKey ? string.Empty : ", " + parentKey)
+                + " FROM " + childContext.Table + " " + child
+                + " JOIN " + parentContext.Table + " " + parent + " ON " + match
+                + WhereSuffix(AppendWhere(childContext.QualifyActiveRowPredicate(child), parentPredicate));
+        }
+
         var subquery = "SELECT " + QuoteIdentifier(parentKeyColumnName)
             + " FROM " + parentContext.Table
             + WhereSuffix(parentContext.ActiveRowPredicate);

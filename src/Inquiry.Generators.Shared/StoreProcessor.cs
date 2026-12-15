@@ -3140,9 +3140,11 @@ internal static class StoreProcessor
                     ? entity.Keys[0].ColumnName
                     : FindRelationColumn(entity, relation.ForeignKeyProperty)!.ColumnName;
 
-                AppendSql("_sql_" + relation.PropertyName, sqlBuilder.BuildSelectByFieldSql(childCtx, new List<IColumn> { filterColumn }));
+                AppendSql("_sql_" + relation.PropertyName, relation.IsCollection
+                    ? sqlBuilder.BuildSelectAllFilteredSql(childCtx, filterColumn, ctx, parentKeyColumn, collection: true, byKey: true)
+                    : sqlBuilder.BuildSelectByFieldSql(childCtx, new List<IColumn> { filterColumn }));
                 AppendSql("_sql_" + relation.PropertyName + "_All",
-                    sqlBuilder.BuildSelectAllFilteredSql(childCtx, filterColumn.ColumnName, ctx, parentKeyColumn));
+                    sqlBuilder.BuildSelectAllFilteredSql(childCtx, filterColumn, ctx, parentKeyColumn, relation.IsCollection));
                 if (!relation.IsCollection && !relation.IsManyToMany)
                 {
                     AppendSql("_sql_" + relation.PropertyName + "_ByKey",
@@ -3159,7 +3161,7 @@ internal static class StoreProcessor
                 {
                     AppendSql("_sql_" + relation.PropertyName + "_All_IncludeDeleted",
                         sqlBuilder.BuildSelectAllFilteredSql(
-                            childCtx, filterColumn.ColumnName, ctxIncludeDeleted, parentKeyColumn));
+                            childCtx, filterColumn, ctxIncludeDeleted, parentKeyColumn, relation.IsCollection));
                 }
             }
         }

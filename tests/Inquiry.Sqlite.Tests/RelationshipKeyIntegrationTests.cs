@@ -7,6 +7,51 @@ using Microsoft.Data.Sqlite;
 
 namespace Inquiry.Sqlite.Tests;
 
+[InquiryTable("EventSlot")]
+public sealed class EventSlot
+{
+    [InquiryKey] public DateTimeOffset StartsAt { get; set; }
+    [InquiryColumn] public string Name { get; set; } = string.Empty;
+}
+
+[InquiryTable("Venue")]
+public sealed class Venue
+{
+    [InquiryKey] public string Code { get; set; } = string.Empty;
+    [InquiryRelation(nameof(Booking.VenueCode))] public List<Booking> Bookings { get; set; } = new();
+}
+
+[InquiryTable("Booking")]
+public sealed class Booking
+{
+    [InquiryKey] public int Id { get; set; }
+    [InquiryColumn] public DateTimeOffset StartsAt { get; set; }
+    [InquiryColumn] public string VenueCode { get; set; } = string.Empty;
+    [InquiryRelation(nameof(StartsAt))] public EventSlot? Slot { get; set; }
+    [InquiryRelation(nameof(VenueCode))] public Venue? Venue { get; set; }
+}
+
+public partial class BookingStore : InquiryStore<Booking>
+{
+    [InquirySelectOneByKeyEager]
+    public partial Task<Booking?> GetAsync(int id, CancellationToken cancellationToken = default);
+
+    [InquirySelectAllEager]
+    public partial Task<IReadOnlyList<Booking>> AllAsync(CancellationToken cancellationToken = default);
+
+    [InquirySelectAllEager]
+    public partial IAsyncEnumerable<Booking> StreamAsync(CancellationToken cancellationToken = default);
+}
+
+public partial class VenueStore : InquiryStore<Venue>
+{
+    [InquirySelectOneByKeyEager]
+    public partial Task<Venue?> GetAsync(string code, CancellationToken cancellationToken = default);
+
+    [InquirySelectAllEager]
+    public partial Task<IReadOnlyList<Venue>> AllAsync(CancellationToken cancellationToken = default);
+}
+
 // #258: every name differs. The parent key property RegionId is column region_key, and the child
 // foreign-key property RegionRef is column region_id. The relation names the property.
 [InquiryTable("RkRegion")]
@@ -153,6 +198,51 @@ public partial class OsShelfStore : InquiryStore<OsShelf>
 
 public sealed class RelationshipKeyIntegrationTests
 {
+    private const string BookingDdl =
+        "CREATE TABLE EventSlot (StartsAt TEXT PRIMARY KEY, Name TEXT);" +
+        "CREATE TABLE Venue (Code TEXT COLLATE NOCASE PRIMARY KEY);" +
+        "CREATE TABLE Booking (Id INTEGER PRIMARY KEY, StartsAt TEXT REFERENCES EventSlot, VenueCode TEXT REFERENCES Venue);" +
+        "INSERT INTO EventSlot VALUES ('2026-01-01 00:00:00+00:00','A'), ('2026-01-01 01:00:00+01:00','B');" +
+        "INSERT INTO Venue VALUES ('ABC');" +
+        "INSERT INTO Booking VALUES (1,'2026-01-01 00:00:00+00:00','abc'), (2,'2026-01-01 01:00:00+01:00','ABC');";
+
+    [Fact]
+    public async Task EagerReferencesMatchDatabaseEqualityForOffsetsAndCollation()
+    {
+        await using var harness = await SqliteTestHarness.CreateAsync(BookingDdl, "Booking");
+        var store = harness.GetRequiredService<BookingStore>();
+        var streamed = new List<Booking>();
+        await foreach (var booking in store.StreamAsync())
+        {
+            streamed.Add(booking);
+        }
+
+        foreach (var rows in new[] { await store.AllAsync(), streamed })
+        {
+            Assert.Equal(2, rows.Count);
+            foreach (var row in rows)
+            {
+                var single = await store.GetAsync(row.Id);
+                Assert.Equal(row.Id == 1 ? "A" : "B", single!.Slot!.Name);
+                Assert.Equal(single.Slot.Name, row.Slot?.Name);
+                Assert.Equal("ABC", single.Venue!.Code);
+                Assert.Equal(single.Venue.Code, row.Venue?.Code);
+                Assert.Equal(single.VenueCode, row.VenueCode);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task EagerCollectionUsesTheReferencedKeysCollation()
+    {
+        await using var harness = await SqliteTestHarness.CreateAsync(BookingDdl, "Venue");
+        var store = harness.GetRequiredService<VenueStore>();
+        var venue = Assert.Single(await store.AllAsync());
+        Assert.Equal([1, 2], venue.Bookings.Select(static b => b.Id).Order());
+        var single = await store.GetAsync("Abc");
+        Assert.Equal([1, 2], single!.Bookings.Select(static b => b.Id).Order());
+    }
+
     private const string OneSidedConverterDdl =
         "CREATE TABLE OsDoc (Id TEXT NOT NULL PRIMARY KEY);" +
         "CREATE TABLE OsNote (Id INTEGER NOT NULL PRIMARY KEY, DocId TEXT NOT NULL);" +
