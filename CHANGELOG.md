@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - SQLite eager loads now match direct string relationships using the database collation and keep distinct timestamp keys with different offsets even when they represent the same instant.
+- SQLite single-row updates, soft deletes and restores leave the row unchanged when its numeric concurrency token cannot advance within the mapped range.
 
 ## [1.0.0-rc.4] - 2026-12-11
 

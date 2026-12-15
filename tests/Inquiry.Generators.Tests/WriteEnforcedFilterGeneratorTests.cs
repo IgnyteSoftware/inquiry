@@ -298,7 +298,7 @@ public sealed partial class InquiryGeneratorTests
 
         // Key, then token, then the enforced term — one composition order for all three.
         Assert.EndsWith(
-            "WHERE \\\"Id\\\" = @Id AND \\\"Version\\\" = @Version AND \\\"TenantId\\\" = @__gf_TenantId",
+            "WHERE \\\"Id\\\" = @Id AND \\\"Version\\\" = @Version AND \\\"TenantId\\\" = @__gf_TenantId AND \\\"Version\\\" < 2147483647",
             GeneratedConst(text, "_sqlUpdate"));
     }
 

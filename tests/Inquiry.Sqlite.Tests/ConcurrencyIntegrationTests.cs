@@ -7,6 +7,33 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Inquiry.Sqlite.Tests;
 
+[InquiryTable("ByteVersionDoc")]
+public sealed class ByteVersionDoc
+{
+    [InquiryKey] public int Id { get; set; }
+    [InquiryColumn] public string Title { get; set; } = string.Empty;
+    [InquiryColumn, InquirySoftDelete] public bool Deleted { get; set; }
+    [InquiryConcurrencyToken] public byte Version { get; set; }
+}
+
+public partial class ByteVersionDocStore : InquiryStore<ByteVersionDoc>
+{
+    [InquiryUpdate]
+    public partial Task<bool> UpdateAsync(ByteVersionDoc doc, CancellationToken cancellationToken = default);
+
+    [InquiryUpdate]
+    public partial Task<ByteVersionDoc?> ReturningAsync(ByteVersionDoc doc, CancellationToken cancellationToken = default);
+
+    [InquirySelectOneByKey]
+    public partial Task<ByteVersionDoc?> ReadAsync(int id, CancellationToken cancellationToken = default);
+
+    [InquiryDelete]
+    public partial Task<bool> ArchiveAsync(ByteVersionDoc doc, CancellationToken cancellationToken = default);
+
+    [InquiryRestoreOneByKey]
+    public partial Task<bool> RestoreAsync(int id, CancellationToken cancellationToken = default);
+}
+
 [InquiryTable("VersionedDoc")]
 public sealed class VersionedDoc
 {
@@ -43,6 +70,46 @@ public partial class VersionedDocStore : InquiryStore<VersionedDoc>
 /// </summary>
 public sealed class ConcurrencyIntegrationTests
 {
+    private const string ByteVersionDdl =
+        "CREATE TABLE ByteVersionDoc (Id INTEGER PRIMARY KEY, Title TEXT, Deleted INTEGER NOT NULL, Version INTEGER NOT NULL);" +
+        "INSERT INTO ByteVersionDoc VALUES (1, 'initial', 0, 254), (2, 'archived', 1, 255);";
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ExhaustedVersionLeavesTheLastReadableRevisionIntact(bool returning)
+    {
+        await using var harness = await SqliteTestHarness.CreateAsync(ByteVersionDdl, "ByteVersion");
+        var store = harness.GetRequiredService<ByteVersionDocStore>();
+        var doc = await store.ReturningAsync(new ByteVersionDoc { Id = 1, Title = "last", Version = 254 });
+        Assert.Equal(byte.MaxValue, doc!.Version);
+        doc.Title = "overflow";
+        if (returning)
+        {
+            Assert.Null(await store.ReturningAsync(doc));
+        }
+        else
+        {
+            Assert.False(await store.UpdateAsync(doc));
+        }
+
+        var saved = await store.ReadAsync(1);
+        Assert.Equal(byte.MaxValue, saved!.Version);
+        Assert.Equal("last", saved.Title);
+    }
+
+    [Fact]
+    public async Task ExhaustedVersionBlocksArchiveAndRestore()
+    {
+        await using var harness = await SqliteTestHarness.CreateAsync(ByteVersionDdl, "ByteVersion");
+        var store = harness.GetRequiredService<ByteVersionDocStore>();
+        var doc = await store.ReturningAsync(new ByteVersionDoc { Id = 1, Version = 254 });
+        Assert.False(await store.ArchiveAsync(doc!));
+        Assert.False(await store.RestoreAsync(2));
+        Assert.Equal(byte.MaxValue, (await store.ReadAsync(1))!.Version);
+        Assert.Equal(255L, await harness.ExecuteScalarAsync("SELECT Version FROM ByteVersionDoc WHERE Id = 2 AND Deleted = 1"));
+    }
+
     private const string Ddl =
         "CREATE TABLE VersionedDoc (Id INTEGER PRIMARY KEY AUTOINCREMENT, Title TEXT NOT NULL, Version INTEGER NOT NULL DEFAULT 0);";
 
