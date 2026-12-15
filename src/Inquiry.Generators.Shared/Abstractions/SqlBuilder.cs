@@ -41,6 +41,7 @@ public abstract class SqlBuilder
     public abstract string ProviderId { get; }
 
     internal virtual bool PreserveKeyOffset => false;
+    internal virtual string VersionIncrementPredicate(IColumn token) => string.Empty;
     protected virtual SqlExpressionCommentPolicy ComputedExpressionCommentPolicy => SqlExpressionCommentPolicy.Standard;
 
     public virtual IReadOnlyList<string> ValidateComputedExpression(string expression)

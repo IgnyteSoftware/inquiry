@@ -276,10 +276,13 @@ public sealed class SqlBuildContext
         // enforcement, which is what keeps every non-opted-in store's SQL byte-identical.
         KeyWriteWhereClause = JoinAnd(JoinAnd(KeyWhereClause, ConcurrencyWhereClause), WriteEnforcedPredicate);
         KeyEnforcedWhereClause = JoinAnd(KeyWhereClause, WriteEnforcedPredicate);
-        KeyUpdateWhereClause = JoinAnd(KeyWriteWhereClause, SoftDeletePredicate);
+        var incrementPredicate = ConcurrencyToken is { IsDatabaseGeneratedToken: false, RotateConcurrencyToken: false }
+            ? builder.VersionIncrementPredicate(ConcurrencyToken)
+            : string.Empty;
+        KeyUpdateWhereClause = JoinAnd(JoinAnd(KeyWriteWhereClause, SoftDeletePredicate), incrementPredicate);
         SoftDeleteSetWithVersion = SoftDeleteSetClause + (ConcurrencyVersionSet.Length == 0 ? "" : ", " + ConcurrencyVersionSet);
         RestoreSetWithVersion = SoftDeleteRestoreSetClause + (ConcurrencyVersionSet.Length == 0 ? "" : ", " + ConcurrencyVersionSet);
-        RestoreWhereClause = JoinAnd(KeyEnforcedWhereClause, SoftDeletePredicate.Length == 0 ? "" : "NOT (" + SoftDeletePredicate + ")");
+        RestoreWhereClause = JoinAnd(JoinAnd(KeyEnforcedWhereClause, SoftDeletePredicate.Length == 0 ? "" : "NOT (" + SoftDeletePredicate + ")"), incrementPredicate);
     }
 
     /// <summary>

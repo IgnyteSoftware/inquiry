@@ -64,7 +64,7 @@ public sealed partial class InquiryGeneratorTests
         AssertNoErrors(result);
         var text = GetTokenStore(result);
 
-        Assert.Contains("_sqlUpdate = \"UPDATE \\\"TWidget\\\" SET \\\"Name\\\" = @Name, \\\"Version\\\" = \\\"Version\\\" + 1 WHERE \\\"Id\\\" = @Id AND \\\"Version\\\" = @Version\";", text);
+        Assert.Contains("_sqlUpdate = \"UPDATE \\\"TWidget\\\" SET \\\"Name\\\" = @Name, \\\"Version\\\" = \\\"Version\\\" + 1 WHERE \\\"Id\\\" = @Id AND \\\"Version\\\" = @Version AND \\\"Version\\\" < 2147483647\";", text);
         Assert.Contains("_sqlDeleteByKey = \"DELETE FROM \\\"TWidget\\\" WHERE \\\"Id\\\" = @Id AND \\\"Version\\\" = @Version\";", text);
         // The concurrency DELETE takes the entity and binds BOTH the key and the token, otherwise
         // @Version in the DELETE WHERE would be unbound at runtime.
@@ -83,7 +83,7 @@ public sealed partial class InquiryGeneratorTests
         var text = GetTokenStore(result);
 
         // RETURNING projects all columns, so the incremented version flows back free.
-        Assert.Contains("_sqlUpdateReturning = \"UPDATE \\\"TWidget\\\" SET \\\"Name\\\" = @Name, \\\"Version\\\" = \\\"Version\\\" + 1 WHERE \\\"Id\\\" = @Id AND \\\"Version\\\" = @Version RETURNING \\\"Id\\\", \\\"Name\\\", \\\"Version\\\"\";", text);
+        Assert.Contains("_sqlUpdateReturning = \"UPDATE \\\"TWidget\\\" SET \\\"Name\\\" = @Name, \\\"Version\\\" = \\\"Version\\\" + 1 WHERE \\\"Id\\\" = @Id AND \\\"Version\\\" = @Version AND \\\"Version\\\" < 2147483647 RETURNING \\\"Id\\\", \\\"Name\\\", \\\"Version\\\"\";", text);
     }
 
     [Theory]

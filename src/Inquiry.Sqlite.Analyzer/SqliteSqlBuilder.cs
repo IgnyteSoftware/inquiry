@@ -15,6 +15,27 @@ internal sealed class SqliteSqlBuilder : SqlBuilder
     public override string ProviderId => "sqlite";
     internal override bool PreserveKeyOffset => true;
 
+    internal override string VersionIncrementPredicate(IColumn token)
+    {
+        var maximum = token.TypeClass switch
+        {
+            DbTypeClass.Byte => byte.MaxValue,
+            DbTypeClass.Int16 => short.MaxValue,
+            DbTypeClass.Int32 => int.MaxValue,
+            DbTypeClass.Int64 => long.MaxValue,
+            _ => throw new System.InvalidOperationException(),
+        };
+        var column = QuoteIdentifier(token.ColumnName);
+        var limit = column + " < " + maximum.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return token.ProviderClrTypeName switch
+        {
+            "sbyte" or "global::System.SByte" => limit + " AND " + column + " <> 127",
+            "ushort" or "global::System.UInt16" or "uint" or "global::System.UInt32" or "ulong" or "global::System.UInt64"
+                => limit + " AND " + column + " <> -1",
+            _ => limit,
+        };
+    }
+
     // Measured for #509/#562: scalar parameters beat json_each up to 4 values for integers and strings; json_each wins from 8.
     public override int ScalarInListMaxLength => 4;
 
