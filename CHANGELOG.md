@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Eager loading now matches direct string relationships using the database collation. SQLite eager loads keep distinct timestamp keys with different offsets even when they represent the same instant.
+- SQLite eager loads now match direct string relationships using the database collation and keep distinct timestamp keys with different offsets even when they represent the same instant.
 
 ## [1.0.0-rc.4] - 2026-12-11
 

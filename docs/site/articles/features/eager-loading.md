@@ -116,7 +116,7 @@ The foreign key is named by its **C# property name, matched exactly**. The colum
 
 `byte[]` keys compare by value when related rows are matched in memory. SQLite keeps the offset in `DateTimeOffset` keys, so two stored timestamps at the same instant with different offsets remain distinct.
 
-For direct relations with plain string keys, the relation query joins the two tables so the database applies its collation. The eager loader preserves the original spelling of each foreign key. Several parents referencing the same row can cause that row to appear more than once in the relation result set.
+For direct relations with plain string keys on SQLite, the relation query uses the referenced column’s collation. A reference is fetched once per distinct foreign-key spelling, even when many parents use the same spelling.
 
 ## Limitations
 

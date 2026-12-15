@@ -1,3 +1,4 @@
+using System.Reflection;
 using Inquiry.Entities;
 using Inquiry.FeatureCatalog;
 using Inquiry.Generated;
@@ -201,10 +202,23 @@ public sealed class RelationshipKeyIntegrationTests
     private const string BookingDdl =
         "CREATE TABLE EventSlot (StartsAt TEXT PRIMARY KEY, Name TEXT);" +
         "CREATE TABLE Venue (Code TEXT COLLATE NOCASE PRIMARY KEY);" +
-        "CREATE TABLE Booking (Id INTEGER PRIMARY KEY, StartsAt TEXT REFERENCES EventSlot, VenueCode TEXT REFERENCES Venue);" +
+        "CREATE TABLE Booking (Id INTEGER PRIMARY KEY, StartsAt TEXT REFERENCES EventSlot, VenueCode TEXT COLLATE NOCASE REFERENCES Venue);" +
         "INSERT INTO EventSlot VALUES ('2026-01-01 00:00:00+00:00','A'), ('2026-01-01 01:00:00+01:00','B');" +
         "INSERT INTO Venue VALUES ('ABC');" +
         "INSERT INTO Booking VALUES (1,'2026-01-01 00:00:00+00:00','abc'), (2,'2026-01-01 01:00:00+01:00','ABC');";
+
+    [Fact]
+    public async Task EagerReferenceReadsOneVenuePerDistinctKeySpelling()
+    {
+        await using var harness = await SqliteTestHarness.CreateAsync(BookingDdl +
+            "INSERT INTO Booking SELECT Id + 2, StartsAt, VenueCode FROM Booking;", "SharedVenue");
+        var field = typeof(BookingStore).GetField("_sql_Venue_All", BindingFlags.NonPublic | BindingFlags.Static);
+        var sql = Assert.IsType<string>(field?.GetRawConstantValue());
+        Assert.Equal(2L, await harness.ExecuteScalarAsync("SELECT COUNT(*) FROM (" + sql + ")"));
+        var bookings = await harness.GetRequiredService<BookingStore>().AllAsync();
+        Assert.Equal(4, bookings.Count);
+        Assert.All(bookings, static booking => Assert.Equal("ABC", booking.Venue?.Code));
+    }
 
     [Fact]
     public async Task EagerReferencesMatchDatabaseEqualityForOffsetsAndCollation()
