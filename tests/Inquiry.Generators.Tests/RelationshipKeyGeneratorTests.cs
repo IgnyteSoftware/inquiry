@@ -1221,6 +1221,76 @@ public sealed partial class InquiryGeneratorTests
         Assert.True(match.Success, $"No column {column} in {table}.");
         return match.Groups["type"].Value.Trim();
     }
+
+    [Theory]
+    [InlineData("Sqlite", "COLLATE BINARY")]
+    [InlineData("SqlServer", "CAST([OwnerCode] AS VARBINARY(MAX))")]
+    [InlineData("PostgreSql", "convert_to(\"OwnerCode\", 'UTF8')")]
+    [InlineData("MySql", "CAST(`OwnerCode` AS BINARY)")]
+    [InlineData("MariaDb", "CAST(`OwnerCode` AS BINARY)")]
+    [InlineData("Oracle", "STANDARD_HASH(OwnerCode, 'SHA256')")]
+    public void StringKeyEagerRelationsProjectParentAndChildKeysAcrossAllDialects(string dialect, string expectedBinaryDistinct)
+    {
+        const string source = """
+            using System.Collections.Generic;
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Inquiry;
+            using Inquiry.Entities;
+            using Inquiry.Stores;
+
+            namespace Demo;
+
+            [InquiryTable("Authors")]
+            public sealed class Author
+            {
+                [InquiryKey(Length = 20)] public string Code { get; set; } = string.Empty;
+                [InquiryRelation(nameof(Book.OwnerCode))] public List<Book> Owned { get; set; } = new();
+                [InquiryManyToMany(typeof(Link), nameof(Link.AuthorCode), nameof(Link.BookCode))] public List<Book> Linked { get; set; } = new();
+            }
+
+            [InquiryTable("Books")]
+            public sealed class Book
+            {
+                [InquiryKey(Length = 20)] public string Code { get; set; } = string.Empty;
+                [InquiryColumn(Length = 20)] public string OwnerCode { get; set; } = string.Empty;
+                [InquiryRelation(nameof(OwnerCode))] public Author? Owner { get; set; }
+            }
+
+            [InquiryTable("Links")]
+            public sealed class Link
+            {
+                [InquiryKey(Length = 20)] public string AuthorCode { get; set; } = string.Empty;
+                [InquiryKey(Length = 20)] public string BookCode { get; set; } = string.Empty;
+            }
+
+            public partial class AuthorStore : InquiryStore<Author>
+            {
+                [InquirySelectAllEager] public partial Task<IReadOnlyList<Author>> AllAsync(CancellationToken ct = default);
+            }
+
+            public partial class BookStore : InquiryStore<Book>
+            {
+                [InquirySelectAllEager] public partial Task<IReadOnlyList<Book>> AllAsync(CancellationToken ct = default);
+            }
+            """;
+
+        var result = RunGenerator(source, dialect: dialect);
+        AssertNoErrors(result);
+
+        var authorStore = StoreText(result, "AuthorStore");
+        var ownedAll = GeneratedConst(authorStore, "_sql_Owned_All");
+        Assert.Contains("JOIN ", ownedAll);
+        Assert.Contains("p.", ownedAll);
+
+        var linkedJunction = GeneratedConst(authorStore, "_sql_Linked_Junction");
+        Assert.Contains("__p", linkedJunction);
+        Assert.Contains("__c", linkedJunction);
+
+        var bookStore = StoreText(result, "BookStore");
+        var ownerAll = GeneratedConst(bookStore, "_sql_Owner_All");
+        Assert.Contains(EscapeGeneratedString(expectedBinaryDistinct), ownerAll);
+    }
 }
 
 /// <summary>

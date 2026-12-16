@@ -3155,13 +3155,34 @@ internal static class StoreOperationEmitter
 
                     source.AppendLine($"        var _grouped_{relation.PropertyName} = new global::System.Collections.Generic.Dictionary<{parentKeyType}, global::System.Collections.Generic.List<{childType}>>({dictCapacity});");
 
+                    var projectParent = useGrid && sqlBuilder.ProjectRelationKey(entity.Keys[0], jParentFk);
+                    var projectChild = false;
+                    if (useGrid)
+                    {
+                        for (var i = 0; i < childKeys.Count; i++)
+                        {
+                            if (sqlBuilder.ProjectRelationKey(childKeys[i], jChildFks[i]))
+                            {
+                                projectChild = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    var jParentReadCol = projectParent ? entity.Keys[0] : jParentFk;
+                    var jChildReadCols = new ColumnData[jChildFks.Length];
+                    for (var i = 0; i < jChildFks.Length; i++)
+                    {
+                        jChildReadCols[i] = projectChild ? childKeys[i] : jChildFks[i];
+                    }
+
                     // How the junction's foreign keys are reached differs by path, but everything below is
                     // shared.
                     string jParentAccess;
                     var jChildAccess = new string[jChildFks.Length];
                     if (useGrid)
                     {
-                        // The junction result set is projected to exactly (parent FK, child FK…), so read
+                        // The junction result set is projected to exactly (parent key/FK, child key/FK…), so read
                         // those ordinals off the reader — a junction row carries nothing else worth
                         // materializing. All are hoisted into locals before any use: the grid reads with
                         // SequentialAccess, which forbids revisiting a column, and the grouping below
@@ -3169,13 +3190,13 @@ internal static class StoreOperationEmitter
                         // `reader` — MaterializerEmitter.ReadExpression hard-codes that receiver.
                         source.AppendLine("        await _grid.ReadRowsAsync(reader =>");
                         source.AppendLine("        {");
-                        source.AppendLine($"            {NullableLocalType(jParentFk.Type)} _jParentKey = {MaterializerEmitter.ReadExpression(jParentFk.Type, 0, sqlBuilder, jParentFk.EnumAsString, jParentFk.Converter, dateTimeKind: jParentFk.DateTimeKind)};");
-                        for (var i = 0; i < jChildFks.Length; i++)
+                        source.AppendLine($"            {NullableLocalType(jParentReadCol.Type)} _jParentKey = {MaterializerEmitter.ReadExpression(jParentReadCol.Type, 0, sqlBuilder, jParentReadCol.EnumAsString, jParentReadCol.Converter, dateTimeKind: jParentReadCol.DateTimeKind)};");
+                        for (var i = 0; i < jChildReadCols.Length; i++)
                         {
-                            var fk = jChildFks[i];
+                            var fk = jChildReadCols[i];
                             // Unsuffixed for the single-column case, so a single-key association's
                             // generated store is unchanged by composite support landing.
-                            var local = jChildFks.Length == 1 ? "_jChildKey" : $"_jChildKey{i}";
+                            var local = jChildReadCols.Length == 1 ? "_jChildKey" : $"_jChildKey{i}";
                             source.AppendLine($"            {NullableLocalType(fk.Type)} {local} = {MaterializerEmitter.ReadExpression(fk.Type, i + 1, sqlBuilder, fk.EnumAsString, fk.Converter, dateTimeKind: fk.DateTimeKind)};");
                             jChildAccess[i] = local;
                         }
@@ -3194,18 +3215,18 @@ internal static class StoreOperationEmitter
                         }
                     }
 
-                    var jChildKeyParts = new string[jChildFks.Length];
-                    for (var i = 0; i < jChildFks.Length; i++)
+                    var jChildKeyParts = new string[jChildReadCols.Length];
+                    for (var i = 0; i < jChildReadCols.Length; i++)
                     {
-                        if (jChildFks[i].Type.IsNullable)
+                        if (jChildReadCols[i].Type.IsNullable)
                         {
                             source.AppendLine($"            if ({jChildAccess[i]} is null) {skipRow};");
                         }
 
-                        jChildKeyParts[i] = DictionaryKeyValue(childKeys[i].Type, NonNullableValueExpression(jChildFks[i].Type, jChildAccess[i]));
+                        jChildKeyParts[i] = DictionaryKeyValue(childKeys[i].Type, NonNullableValueExpression(jChildReadCols[i].Type, jChildAccess[i]));
                     }
 
-                    if (jParentFk.Type.IsNullable)
+                    if (jParentReadCol.Type.IsNullable)
                     {
                         source.AppendLine($"            if ({jParentAccess} is null) {skipRow};");
                     }
@@ -3213,7 +3234,7 @@ internal static class StoreOperationEmitter
                     var jChildKeyExpression = jChildKeyParts.Length == 1
                         ? jChildKeyParts[0]
                         : "(" + string.Join(", ", jChildKeyParts) + ")";
-                    var jParentKeyExpression = DictionaryKeyValue(entity.Keys[0].Type, NonNullableValueExpression(jParentFk.Type, jParentAccess));
+                    var jParentKeyExpression = DictionaryKeyValue(entity.Keys[0].Type, NonNullableValueExpression(jParentReadCol.Type, jParentAccess));
                     source.AppendLine($"            if (!_childByKey_{relation.PropertyName}.TryGetValue({jChildKeyExpression}, out var _child)) {skipRow};");
                     source.AppendLine($"            if (!_grouped_{relation.PropertyName}.TryGetValue({jParentKeyExpression}, out var _grp))");
                     source.AppendLine("            {");
@@ -3228,15 +3249,26 @@ internal static class StoreOperationEmitter
                 if (relation.IsCollection)
                 {
                     var childFkColumn = FindColumn(childEntity, relation.ForeignKeyProperty);
+                    var projectKey = useGrid && childFkColumn is not null && sqlBuilder.ProjectRelationKey(entity.Keys[0], childFkColumn);
+                    var keyColumn = projectKey ? entity.Keys[0] : childFkColumn;
                     var childFkNullable = childFkColumn?.Type.IsNullable ?? false;
-                    var fkKeyType = childFkColumn is null ? "object" : DictionaryKeyType(childFkColumn.Type);
+                    var fkKeyType = keyColumn is null ? "object" : DictionaryKeyType(keyColumn.Type);
 
                     source.AppendLine($"        var _grouped_{relation.PropertyName} = new global::System.Collections.Generic.Dictionary<{fkKeyType}, global::System.Collections.Generic.List<{childType}>>({dictCapacity});");
-                    var projectKey = childFkColumn is not null && sqlBuilder.ProjectRelationKey(childFkColumn);
                     AppendRelationLoop("_c", projectKey);
                     if (projectKey)
                     {
-                        source.AppendLine($"            var _fkVal = reader.GetString({childEntity.Columns.Count});");
+                        var readExpr = MaterializerEmitter.ReadExpression(entity.Keys[0].Type, childEntity.Columns.Count, sqlBuilder, entity.Keys[0].EnumAsString, entity.Keys[0].Converter, dateTimeKind: entity.Keys[0].DateTimeKind);
+                        if (entity.Keys[0].Type.IsNullable)
+                        {
+                            source.AppendLine($"            var _fkRaw = {readExpr};");
+                            source.AppendLine($"            if (_fkRaw is null) {skipRow};");
+                            source.AppendLine($"            var _fkVal = {DictionaryKeyValue(entity.Keys[0].Type, NonNullableValueExpression(entity.Keys[0].Type, "_fkRaw"))};");
+                        }
+                        else
+                        {
+                            source.AppendLine($"            var _fkVal = {DictionaryKeyValue(entity.Keys[0].Type, readExpr)};");
+                        }
                     }
                     else if (childFkNullable)
                     {
@@ -3258,21 +3290,38 @@ internal static class StoreOperationEmitter
                 }
                 else
                 {
+                    var parentFkColumn = FindColumn(entity, relation.ForeignKeyProperty);
+                    var projectKey = useGrid && parentFkColumn is not null && sqlBuilder.ProjectRelationKey(parentFkColumn, childEntity.Keys[0]);
+                    var keyColumn = projectKey ? parentFkColumn! : childEntity.Keys[0];
                     var relatedKeyProperty = childEntity.Keys[0].PropertyName;
                     var childKeyNullable = childEntity.Keys[0].Type.IsNullable;
-                    var parentKeyType = DictionaryKeyType(childEntity.Keys[0].Type);
+                    var parentKeyType = DictionaryKeyType(keyColumn.Type);
 
                     source.AppendLine($"        var _parents_{relation.PropertyName} = new global::System.Collections.Generic.Dictionary<{parentKeyType}, {childType}>({dictCapacity});");
-                    var projectKey = sqlBuilder.ProjectRelationKey(childEntity.Keys[0]);
                     AppendRelationLoop("_p", projectKey);
                     if (childKeyNullable)
                     {
                         source.AppendLine($"            if (_p.{relatedKeyProperty} is null) {skipRow};");
                     }
-                    var key = projectKey
-                        ? $"reader.GetString({childEntity.Columns.Count})"
-                        : DictionaryKeyValue(childEntity.Keys[0].Type, NonNullableValueExpression(childEntity.Keys[0].Type, $"_p.{relatedKeyProperty}"));
-                    source.AppendLine($"            _parents_{relation.PropertyName}[{key}] = _p;");
+                    if (projectKey)
+                    {
+                        var readExpr = MaterializerEmitter.ReadExpression(parentFkColumn!.Type, childEntity.Columns.Count, sqlBuilder, parentFkColumn.EnumAsString, parentFkColumn.Converter, dateTimeKind: parentFkColumn.DateTimeKind);
+                        if (parentFkColumn.Type.IsNullable)
+                        {
+                            source.AppendLine($"            var _relKey = {readExpr};");
+                            source.AppendLine($"            if (_relKey is null) {skipRow};");
+                            source.AppendLine($"            _parents_{relation.PropertyName}[{DictionaryKeyValue(parentFkColumn.Type, NonNullableValueExpression(parentFkColumn.Type, "_relKey"))}] = _p;");
+                        }
+                        else
+                        {
+                            source.AppendLine($"            _parents_{relation.PropertyName}[{DictionaryKeyValue(parentFkColumn.Type, readExpr)}] = _p;");
+                        }
+                    }
+                    else
+                    {
+                        var key = DictionaryKeyValue(childEntity.Keys[0].Type, NonNullableValueExpression(childEntity.Keys[0].Type, $"_p.{relatedKeyProperty}"));
+                        source.AppendLine($"            _parents_{relation.PropertyName}[{key}] = _p;");
+                    }
                     AppendChildLoopClose();
                 }
 
@@ -3303,9 +3352,12 @@ internal static class StoreOperationEmitter
                 var childType = childEntity.FullyQualifiedName;
                 if (relation.IsCollection)
                 {
-                    // A many-to-many group is keyed by this entity's key; a collection group by the child's
-                    // foreign key, which the lookup value may convert to implicitly.
-                    var groupKeyType = (relation.IsManyToMany ? null : FindColumn(childEntity, relation.ForeignKeyProperty)?.Type)
+                    // A many-to-many or projected collection group is keyed by this entity's key; a
+                    // non-projected collection group by the child's foreign key, which the lookup value
+                    // may convert to implicitly.
+                    var childFkCol = relation.IsManyToMany ? null : FindColumn(childEntity, relation.ForeignKeyProperty);
+                    var projectKey = useGrid && childFkCol is not null && sqlBuilder.ProjectRelationKey(entity.Keys[0], childFkCol);
+                    var groupKeyType = (relation.IsManyToMany || projectKey ? null : childFkCol?.Type)
                         ?? entity.Keys[0].Type;
                     if (entity.Keys[0].Type.IsNullable)
                     {
@@ -3321,16 +3373,18 @@ internal static class StoreOperationEmitter
                 else
                 {
                     var parentFkColumn = FindColumn(entity, relation.ForeignKeyProperty);
+                    var projectKey = useGrid && parentFkColumn is not null && sqlBuilder.ProjectRelationKey(parentFkColumn, childEntity.Keys[0]);
+                    var lookupKeyType = projectKey ? parentFkColumn!.Type : childEntity.Keys[0].Type;
                     var parentFkNullable = parentFkColumn?.Type.IsNullable ?? false;
                     if (parentFkNullable)
                     {
                         source.AppendLine($"            _entity.{relation.PropertyName} = _entity.{relation.ForeignKeyProperty} is null");
                         source.AppendLine($"                ? null");
-                        source.AppendLine($"                : (_parents_{relation.PropertyName}.TryGetValue({DictionaryKeyValue(childEntity.Keys[0].Type, NonNullableValueExpression(parentFkColumn!.Type, $"_entity.{relation.ForeignKeyProperty}"))}, out var _rel_{relation.PropertyName}) ? _rel_{relation.PropertyName} : null);");
+                        source.AppendLine($"                : (_parents_{relation.PropertyName}.TryGetValue({DictionaryKeyValue(lookupKeyType, NonNullableValueExpression(parentFkColumn!.Type, $"_entity.{relation.ForeignKeyProperty}"))}, out var _rel_{relation.PropertyName}) ? _rel_{relation.PropertyName} : null);");
                     }
                     else
                     {
-                        source.AppendLine($"            _entity.{relation.PropertyName} = _parents_{relation.PropertyName}.TryGetValue({DictionaryKeyValue(childEntity.Keys[0].Type, $"_entity.{relation.ForeignKeyProperty}")}, out var _rel_{relation.PropertyName}) ? _rel_{relation.PropertyName} : null;");
+                        source.AppendLine($"            _entity.{relation.PropertyName} = _parents_{relation.PropertyName}.TryGetValue({DictionaryKeyValue(lookupKeyType, $"_entity.{relation.ForeignKeyProperty}")}, out var _rel_{relation.PropertyName}) ? _rel_{relation.PropertyName} : null;");
                     }
                 }
             }

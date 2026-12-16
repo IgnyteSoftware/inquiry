@@ -101,7 +101,7 @@ public sealed partial class InquiryGeneratorTests
         // MySQL/MariaDb emulate RETURNING with UPDATE; SELECT. For token entities the trailing SELECT must
         // be gated by the previous UPDATE, otherwise a stale token returns the current row and bypasses the
         // generated null-result concurrency guard.
-        Assert.Contains("_sqlUpdateReturning = \"UPDATE `TWidget` SET `Name` = @Name, `Version` = `Version` + 1 WHERE `Id` = @Id AND `Version` = @Version; SELECT `Id`, `Name`, `Version` FROM `TWidget` WHERE `Id` = @Id AND ROW_COUNT() > 0\";", text);
+        Assert.Contains("_sqlUpdateReturning = \"UPDATE `TWidget` SET `Name` = @Name, `Version` = `Version` + 1 WHERE `Id` = @Id AND `Version` = @Version AND `Version` < 2147483647; SELECT `Id`, `Name`, `Version` FROM `TWidget` WHERE `Id` = @Id AND ROW_COUNT() > 0\";", text);
     }
 
     [Fact]
@@ -446,7 +446,61 @@ public sealed partial class InquiryGeneratorTests
         Assert.Contains("DELETE FROM `TWidget` WHERE `Id` = @Id AND `Version` = @Version", mariadb);
 
         var oracle = GetTokenStore(RunGenerator(TokenStore(TokenCrud), dialect: "Oracle"));
-        Assert.Matches("SET Name = :iq1\\$Namexx\\$[0-9a-f]{14}, Version = Version \\+ 1 WHERE Id = :iq1\\$Idxxxx\\$[0-9a-f]{14} AND Version = :iq1\\$Versio\\$[0-9a-f]{14}", oracle);
+        Assert.Matches("SET Name = :iq1\\$Namexx\\$[0-9a-f]{14}, Version = Version \\+ 1 WHERE Id = :iq1\\$Idxxxx\\$[0-9a-f]{14} AND Version = :iq1\\$Versio\\$[0-9a-f]{14} AND Version < 2147483647", oracle);
         Assert.Matches("DELETE FROM TWidget WHERE Id = :iq1\\$Idxxxx\\$[0-9a-f]{14} AND Version = :iq1\\$Versio\\$[0-9a-f]{14}", oracle);
+    }
+
+    [Theory]
+    [InlineData("Sqlite", "\"Rev\"")]
+    [InlineData("SqlServer", "[Rev]")]
+    [InlineData("PostgreSql", "\"Rev\"")]
+    [InlineData("MySql", "`Rev`")]
+    [InlineData("MariaDb", "`Rev`")]
+    [InlineData("Oracle", "Rev")]
+    public void NumericTokenIncrementPredicateGuardsOverflowAndUnsignedWrapAcrossDialects(string dialect, string quoted)
+    {
+        static string BuildSource(string clrType) => $$"""
+            using System.Threading;
+            using System.Threading.Tasks;
+            using Inquiry;
+            using Inquiry.Entities;
+            using Inquiry.Stores;
+
+            namespace Demo;
+
+            [InquiryTable("Items")]
+            public sealed class Item
+            {
+                [InquiryKey] public int Id { get; set; }
+                [InquiryColumn(Length = 20)] public string Name { get; set; } = string.Empty;
+                [InquiryConcurrencyToken] public {{clrType}} Rev { get; set; }
+                [InquiryColumn, InquirySoftDelete] public bool IsDeleted { get; set; }
+            }
+
+            public partial class ItemStore : InquiryStore<Item>
+            {
+                [InquiryUpdate] public partial Task<bool> UpdateAsync(Item item, CancellationToken ct = default);
+                [InquiryDelete] public partial Task<bool> DeleteAsync(Item item, CancellationToken ct = default);
+                [InquiryRestoreOneByKey] public partial Task<bool> RestoreAsync(int id, CancellationToken ct = default);
+            }
+            """;
+
+        foreach (var (clrType, expectedGuard) in new[]
+        {
+            ("byte", $"{quoted} < 255"),
+            ("sbyte", $"{quoted} < 255 AND {quoted} <> 127"),
+            ("ushort", $"{quoted} < 32767 AND {quoted} <> -1"),
+            ("uint", $"{quoted} < 2147483647 AND {quoted} <> -1"),
+            ("ulong", $"{quoted} < 9223372036854775807 AND {quoted} <> -1"),
+        })
+        {
+            var result = RunGenerator(BuildSource(clrType), dialect: dialect);
+            AssertNoErrors(result);
+            var text = Assert.Single(result.RunResult.GeneratedTrees, static t => t.FilePath.EndsWith("ItemStore.InquiryStore.g.cs", StringComparison.Ordinal)).GetText().ToString();
+            var escapedGuard = EscapeGeneratedString(expectedGuard);
+            Assert.Contains(escapedGuard, GeneratedConst(text, "_sqlUpdate"));
+            Assert.Contains(escapedGuard, GeneratedConst(text, "_sqlDeleteByKey"));
+            Assert.Contains(escapedGuard, GeneratedConst(text, "_sqlRestoreByKey"));
+        }
     }
 }

@@ -27,6 +27,12 @@ internal sealed class SqlServerSqlBuilder : SqlBuilder
 
     public override string DialectName => "SqlServer";
     public override string ProviderId => "sqlserver";
+    protected override bool SupportsBinaryDistinctRelationKey => true;
+
+    protected override string BuildDistinctRelationKeySubquery(SqlBuildContext parentContext, string quotedKey)
+        => "SELECT MIN(" + quotedKey + ") AS " + quotedKey + " FROM " + parentContext.Table
+            + WhereSuffix(AppendWhere(quotedKey + " IS NOT NULL", parentContext.ActiveRowPredicate))
+            + " GROUP BY CAST(" + quotedKey + " AS VARBINARY(MAX))";
     // Measured for #563: scalar parameters beat TVP cleanly through 128 values (TVP wins at 256);
     // OPENJSON already beats padded scalars from 32 values, so JSON IN-list binding keeps 16.
     public override int ScalarInListMaxLength => 128;
@@ -216,20 +222,13 @@ internal sealed class SqlServerSqlBuilder : SqlBuilder
             return BuildGeneratedKeyUpsertSql(context, returning: false);
         }
 
-        if (context.SetClauses.Length == 0)
-        {
-            return "BEGIN TRANSACTION; " +
-                "IF NOT EXISTS (SELECT 1 FROM " + context.Table + " WITH (UPDLOCK, SERIALIZABLE) WHERE " + context.KeyWhereClause + ") " +
-                "INSERT INTO " + context.Table + " (" + context.InsertColumns + ") VALUES (" + context.InsertParameters + "); " +
-                "COMMIT TRANSACTION;";
-        }
-
-        return
-            "BEGIN TRANSACTION; " +
-            "UPDATE " + context.Table + " WITH (UPDLOCK, SERIALIZABLE) SET " + context.SetClauses + " WHERE " + context.KeyWhereClause + "; " +
-            "IF @@ROWCOUNT = 0 " +
-            "INSERT INTO " + context.Table + " (" + context.InsertColumns + ") VALUES (" + context.InsertParameters + "); " +
-            "COMMIT TRANSACTION;";
+        var body = context.SetClauses.Length == 0
+            ? "IF NOT EXISTS (SELECT 1 FROM " + context.Table + " WITH (UPDLOCK, SERIALIZABLE) WHERE " + context.KeyWhereClause + ") " +
+              "INSERT INTO " + context.Table + " (" + context.InsertColumns + ") VALUES (" + context.InsertParameters + "); "
+            : "UPDATE " + context.Table + " WITH (UPDLOCK, SERIALIZABLE) SET " + context.SetClauses + " WHERE " + context.KeyWhereClause + "; " +
+              "IF @@ROWCOUNT = 0 " +
+              "INSERT INTO " + context.Table + " (" + context.InsertColumns + ") VALUES (" + context.InsertParameters + "); ";
+        return WrapUpsertInTransaction(context, body, isIdentity: false).TrimEnd();
     }
 
     public override string BuildUpsertReturningSql(SqlBuildContext context)
@@ -239,30 +238,21 @@ internal sealed class SqlServerSqlBuilder : SqlBuilder
             return BuildGeneratedKeyUpsertSql(context, returning: true);
         }
 
-        if (context.SetClauses.Length == 0)
-        {
-            return DeclareOutputTable(context) + " " +
-                "BEGIN TRANSACTION; " +
-                "IF NOT EXISTS (SELECT 1 FROM " + context.Table + " WITH (UPDLOCK, SERIALIZABLE) WHERE " + context.KeyWhereClause + ") " +
-                "INSERT INTO " + context.Table + " (" + context.InsertColumns + ")" +
-                " OUTPUT " + InsertedColumns(context) + " INTO @_out" +
-                " VALUES (" + context.InsertParameters + "); " +
-                "COMMIT TRANSACTION; " +
-                SelectFromOutput(context);
-        }
-
-        return
-            DeclareOutputTable(context) + " " +
-            "BEGIN TRANSACTION; " +
-            "UPDATE " + context.Table + " WITH (UPDLOCK, SERIALIZABLE) SET " + context.SetClauses +
-            " OUTPUT " + InsertedColumns(context) + " INTO @_out" +
-            " WHERE " + context.KeyWhereClause + "; " +
-            "IF @@ROWCOUNT = 0 " +
-            "INSERT INTO " + context.Table + " (" + context.InsertColumns + ")" +
-            " OUTPUT " + InsertedColumns(context) + " INTO @_out" +
-            " VALUES (" + context.InsertParameters + "); " +
-            "COMMIT TRANSACTION; " +
-            SelectFromOutput(context);
+        var body = context.SetClauses.Length == 0
+            ? "IF NOT EXISTS (SELECT 1 FROM " + context.Table + " WITH (UPDLOCK, SERIALIZABLE) WHERE " + context.KeyWhereClause + ") " +
+              "INSERT INTO " + context.Table + " (" + context.InsertColumns + ")" +
+              " OUTPUT " + InsertedColumns(context) + " INTO @_out" +
+              " VALUES (" + context.InsertParameters + "); "
+            : "UPDATE " + context.Table + " WITH (UPDLOCK, SERIALIZABLE) SET " + context.SetClauses +
+              " OUTPUT " + InsertedColumns(context) + " INTO @_out" +
+              " WHERE " + context.KeyWhereClause + "; " +
+              "IF @@ROWCOUNT = 0 " +
+              "INSERT INTO " + context.Table + " (" + context.InsertColumns + ")" +
+              " OUTPUT " + InsertedColumns(context) + " INTO @_out" +
+              " VALUES (" + context.InsertParameters + "); ";
+        return DeclareOutputTable(context) + " "
+            + WrapUpsertInTransaction(context, body, isIdentity: false)
+            + SelectFromOutput(context);
     }
 
     /// <summary>
@@ -402,11 +392,10 @@ internal sealed class SqlServerSqlBuilder : SqlBuilder
             : JoinSql(keyParameter, context.InsertParameters);
 
         var isIdentity = context.KeyColumns[0].IsGenerated && context.KeyColumns[0].TypeClass != DbTypeClass.Guid;
-        var identityOn = isIdentity ? "SET IDENTITY_INSERT " + context.Table + " ON; " : string.Empty;
-        var identityOff = isIdentity ? " SET IDENTITY_INSERT " + context.Table + " OFF;" : string.Empty;
-
         var declare = returning ? DeclareOutputTable(context) + " " : string.Empty;
         var trailing = returning ? " " + SelectFromOutput(context) : string.Empty;
+        var reserved = CollectUpsertBoundParameters(context);
+        var identityFlag = isIdentity ? AllocateUpsertVariable(reserved, "@_inquiry_identity_insert") : string.Empty;
 
         string elseBranch;
         if (context.SetClauses.Length == 0)
@@ -419,16 +408,25 @@ internal sealed class SqlServerSqlBuilder : SqlBuilder
                 explicitInsertCols,
                 explicitInsertParams,
                 output,
-                isIdentity);
+                isIdentity,
+                reserved,
+                identityFlag);
         }
         else
         {
-            elseBranch =
-                "BEGIN TRANSACTION; " +
+            var identityOn = isIdentity
+                ? "SET IDENTITY_INSERT " + context.Table + " ON; SET " + identityFlag + " = 1; "
+                : string.Empty;
+            var identityOff = isIdentity
+                ? "SET IDENTITY_INSERT " + context.Table + " OFF; SET " + identityFlag + " = 0; "
+                : string.Empty;
+            var body =
+                identityOn +
                 "UPDATE " + context.Table + " WITH (UPDLOCK, SERIALIZABLE) SET " + context.SetClauses + output + " WHERE " + keyColumn + " = " + keyParameter + "; " +
                 "IF @@ROWCOUNT = 0 " +
                 "INSERT INTO " + context.Table + " (" + explicitInsertCols + ")" + output + " VALUES (" + explicitInsertParams + "); " +
-                "COMMIT TRANSACTION; ";
+                identityOff;
+            elseBranch = WrapUpsertInTransaction(context, body, isIdentity, reserved, identityFlag);
         }
 
         return
@@ -439,14 +437,12 @@ internal sealed class SqlServerSqlBuilder : SqlBuilder
             "END " +
             "ELSE " +
             "BEGIN " +
-            (context.SetClauses.Length == 0 ? string.Empty : identityOn) +
             elseBranch +
-            (context.SetClauses.Length == 0 ? string.Empty : identityOff) +
             "END" +
             trailing;
     }
 
-    private static string BuildGeneratedKeyEmptySetBranch(
+    private string BuildGeneratedKeyEmptySetBranch(
         SqlBuildContext context,
         bool returning,
         string keyColumn,
@@ -454,17 +450,15 @@ internal sealed class SqlServerSqlBuilder : SqlBuilder
         string explicitInsertColumns,
         string explicitInsertParameters,
         string output,
-        bool isIdentity)
+        bool isIdentity,
+        HashSet<string> reserved,
+        string identityFlag)
     {
         var identityOn = isIdentity
-            ? "SET IDENTITY_INSERT " + context.Table + " ON; SET @_inquiry_identity_insert = 1; "
+            ? "SET IDENTITY_INSERT " + context.Table + " ON; SET " + identityFlag + " = 1; "
             : string.Empty;
         var identityOff = isIdentity
-            ? "SET IDENTITY_INSERT " + context.Table + " OFF; SET @_inquiry_identity_insert = 0; "
-            : string.Empty;
-        var identityCleanup = isIdentity
-            ? "IF @_inquiry_identity_insert = 1 " +
-              "BEGIN TRY SET IDENTITY_INSERT " + context.Table + " OFF; SET @_inquiry_identity_insert = 0; END TRY BEGIN CATCH END CATCH; "
+            ? "SET IDENTITY_INSERT " + context.Table + " OFF; SET " + identityFlag + " = 0; "
             : string.Empty;
         var insert =
             identityOn +
@@ -480,21 +474,76 @@ internal sealed class SqlServerSqlBuilder : SqlBuilder
             : "IF NOT EXISTS (SELECT 1 FROM " + context.Table + " WITH (UPDLOCK, SERIALIZABLE) WHERE " +
               keyColumn + " = " + keyParameter + ") BEGIN " + insert + "END; ";
 
+        return WrapUpsertInTransaction(context, lockAndInsert, isIdentity, reserved, identityFlag);
+    }
+
+    private HashSet<string> CollectUpsertBoundParameters(SqlBuildContext context)
+    {
+        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var column in context.Columns)
+        {
+            reserved.Add(ParameterName(column.PropertyName));
+        }
+
+        return reserved;
+    }
+
+    private static string AllocateUpsertVariable(HashSet<string> reserved, string baseName, string? body = null)
+    {
+        var name = baseName;
+        var suffix = 0;
+        while (reserved.Contains(name) || (body is not null && UsesVariable(body, name)))
+        {
+            suffix++;
+            name = baseName + suffix.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        reserved.Add(name);
+        return name;
+    }
+
+    private string WrapUpsertInTransaction(
+        SqlBuildContext context,
+        string body,
+        bool isIdentity,
+        HashSet<string>? reserved = null,
+        string? identityFlag = null)
+    {
+        reserved ??= CollectUpsertBoundParameters(context);
+        var startedTx = AllocateUpsertVariable(reserved, "@_inquiry_started_transaction", body);
+        var savepointCreated = AllocateUpsertVariable(reserved, "@_inquiry_savepoint_created", body);
+        var savepoint = AllocateUpsertVariable(reserved, "@_inquiry_savepoint", body);
+        var identityVar = string.Empty;
+        if (isIdentity)
+        {
+            identityVar = identityFlag is { Length: > 0 }
+                ? identityFlag
+                : AllocateUpsertVariable(reserved, "@_inquiry_identity_insert", body);
+        }
+
+        var identityDeclare = isIdentity
+            ? "DECLARE " + identityVar + " bit = 0; "
+            : string.Empty;
+        var identityCleanup = isIdentity
+            ? "IF " + identityVar + " = 1 " +
+              "BEGIN TRY SET IDENTITY_INSERT " + context.Table + " OFF; SET " + identityVar + " = 0; END TRY BEGIN CATCH END CATCH; "
+            : string.Empty;
+
         return
-            "DECLARE @_inquiry_started_transaction bit = 0; " +
-            "DECLARE @_inquiry_identity_insert bit = 0; " +
-            "DECLARE @_inquiry_savepoint_created bit = 0; " +
-            "DECLARE @_inquiry_savepoint nvarchar(32) = N'InquiryUpsert_' + RIGHT(REPLACE(CONVERT(nvarchar(36), NEWID()), N'-', N''), 16); " +
+            "DECLARE " + startedTx + " bit = 0; " +
+            identityDeclare +
+            "DECLARE " + savepointCreated + " bit = 0; " +
+            "DECLARE " + savepoint + " nvarchar(32) = N'InquiryUpsert_' + RIGHT(REPLACE(CONVERT(nvarchar(36), NEWID()), N'-', N''), 16); " +
             "BEGIN TRY " +
-            "IF @@TRANCOUNT = 0 BEGIN BEGIN TRANSACTION; SET @_inquiry_started_transaction = 1; END " +
-            "ELSE BEGIN SAVE TRANSACTION @_inquiry_savepoint; SET @_inquiry_savepoint_created = 1; END; " +
-            lockAndInsert +
-            "IF @_inquiry_started_transaction = 1 COMMIT TRANSACTION; " +
+            "IF @@TRANCOUNT = 0 BEGIN BEGIN TRANSACTION; SET " + startedTx + " = 1; END " +
+            "ELSE BEGIN SAVE TRANSACTION " + savepoint + "; SET " + savepointCreated + " = 1; END; " +
+            body +
+            "IF " + startedTx + " = 1 COMMIT TRANSACTION; " +
             "END TRY " +
             "BEGIN CATCH " +
             identityCleanup +
-            "IF @_inquiry_started_transaction = 1 BEGIN IF XACT_STATE() <> 0 ROLLBACK TRANSACTION; END " +
-            "ELSE IF @_inquiry_savepoint_created = 1 AND XACT_STATE() = 1 ROLLBACK TRANSACTION @_inquiry_savepoint; " +
+            "IF " + startedTx + " = 1 BEGIN IF XACT_STATE() <> 0 ROLLBACK TRANSACTION; END " +
+            "ELSE IF " + savepointCreated + " = 1 AND XACT_STATE() = 1 ROLLBACK TRANSACTION " + savepoint + "; " +
             "THROW; " +
             "END CATCH; ";
     }

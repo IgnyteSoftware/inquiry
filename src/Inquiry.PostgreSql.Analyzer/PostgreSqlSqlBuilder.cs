@@ -57,6 +57,12 @@ internal sealed class PostgreSqlSqlBuilder : SqlBuilder
 
     public override string DialectName => "PostgreSql";
     public override string ProviderId => "postgresql";
+    protected override bool SupportsBinaryDistinctRelationKey => true;
+
+    protected override string BuildDistinctRelationKeySubquery(SqlBuildContext parentContext, string quotedKey)
+        => "SELECT MIN(" + quotedKey + ") AS " + quotedKey + " FROM " + parentContext.Table
+            + WhereSuffix(AppendWhere(quotedKey + " IS NOT NULL", parentContext.ActiveRowPredicate))
+            + " GROUP BY convert_to(" + quotedKey + ", 'UTF8')";
 
     public override CyclicForeignKeyStrategy CyclicForeignKeyStrategy => CyclicForeignKeyStrategy.AlterTable;
     public override bool SupportsIndexIncludeColumns => true;

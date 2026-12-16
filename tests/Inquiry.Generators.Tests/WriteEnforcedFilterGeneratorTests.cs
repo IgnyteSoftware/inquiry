@@ -382,7 +382,7 @@ public sealed partial class InquiryGeneratorTests
         var text = GetTenantDocStore(result);
 
         var halves = GeneratedConst(text, "_sqlUpdateReturning").Split(["; "], StringSplitOptions.None);
-        Assert.EndsWith("WHERE `Id` = @Id AND `Version` = @Version AND `TenantId` = @__gf_TenantId", halves[0]);
+        Assert.EndsWith("WHERE `Id` = @Id AND `Version` = @Version AND `TenantId` = @__gf_TenantId AND `Version` < 2147483647", halves[0]);
         Assert.EndsWith("WHERE `Id` = @Id AND ROW_COUNT() > 0", halves[1]);
         Assert.DoesNotContain("__gf_", halves[1]);
     }
