@@ -53,6 +53,36 @@ public partial class VenueStore : InquiryStore<Venue>
     public partial Task<IReadOnlyList<Venue>> AllAsync(CancellationToken cancellationToken = default);
 }
 
+[InquiryTable("M2mCollationAuthor")]
+public sealed class M2mCollationAuthor
+{
+    [InquiryKey] public string Code { get; set; } = string.Empty;
+    [InquiryManyToMany(typeof(M2mCollationLink), nameof(M2mCollationLink.AuthorCode), nameof(M2mCollationLink.BookCode))]
+    public List<M2mCollationBook> Books { get; set; } = new();
+}
+
+[InquiryTable("M2mCollationBook")]
+public sealed class M2mCollationBook
+{
+    [InquiryKey] public string Code { get; set; } = string.Empty;
+}
+
+[InquiryTable("M2mCollationLink")]
+public sealed class M2mCollationLink
+{
+    [InquiryKey] public string AuthorCode { get; set; } = string.Empty;
+    [InquiryKey] public string BookCode { get; set; } = string.Empty;
+}
+
+public partial class M2mCollationAuthorStore : InquiryStore<M2mCollationAuthor>
+{
+    [InquirySelectOneByKeyEager]
+    public partial Task<M2mCollationAuthor?> GetAsync(string code, CancellationToken cancellationToken = default);
+
+    [InquirySelectAllEager]
+    public partial Task<IReadOnlyList<M2mCollationAuthor>> AllAsync(CancellationToken cancellationToken = default);
+}
+
 // #258: every name differs. The parent key property RegionId is column region_key, and the child
 // foreign-key property RegionRef is column region_id. The relation names the property.
 [InquiryTable("RkRegion")]
@@ -255,6 +285,30 @@ public sealed class RelationshipKeyIntegrationTests
         Assert.Equal([1, 2], venue.Bookings.Select(static b => b.Id).Order());
         var single = await store.GetAsync("Abc");
         Assert.Equal([1, 2], single!.Bookings.Select(static b => b.Id).Order());
+    }
+
+    [Fact]
+    public async Task EagerManyToManyMatchesDatabaseCollationOnAllAndByKey()
+    {
+        const string ddl =
+            "CREATE TABLE M2mCollationAuthor (Code TEXT COLLATE NOCASE NOT NULL PRIMARY KEY);" +
+            "CREATE TABLE M2mCollationBook (Code TEXT COLLATE NOCASE NOT NULL PRIMARY KEY);" +
+            "CREATE TABLE M2mCollationLink (AuthorCode TEXT NOT NULL REFERENCES M2mCollationAuthor(Code), BookCode TEXT NOT NULL REFERENCES M2mCollationBook(Code), PRIMARY KEY (AuthorCode, BookCode));" +
+            "INSERT INTO M2mCollationAuthor VALUES ('ALICE'), ('BOB');" +
+            "INSERT INTO M2mCollationBook VALUES ('RED'), ('BLUE');" +
+            "INSERT INTO M2mCollationLink VALUES ('alice', 'red'), ('BOB', 'BLUE');";
+
+        await using var harness = await SqliteTestHarness.CreateAsync(ddl, "M2mCollation");
+        var store = harness.GetRequiredService<M2mCollationAuthorStore>();
+
+        var all = await store.AllAsync();
+        var alice = Assert.Single(all, static a => a.Code == "ALICE");
+        var bob = Assert.Single(all, static a => a.Code == "BOB");
+        Assert.Equal("RED", Assert.Single(alice.Books).Code);
+        Assert.Equal("BLUE", Assert.Single(bob.Books).Code);
+
+        var single = await store.GetAsync("Alice");
+        Assert.Equal("RED", Assert.Single(single!.Books).Code);
     }
 
     private const string OneSidedConverterDdl =

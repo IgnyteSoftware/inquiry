@@ -827,9 +827,11 @@ public sealed partial class InquiryGeneratorTests
         foreach (var constName in new[] { "_sql_Tags_All", "_sql_Tags_Junction" })
         {
             var line = ConstLine(text, constName);
-            Assert.Contains(
-                EscapeGeneratedString(junctionAlias + "." + Q("TenantId") + " = " + childAlias + "." + Q("TenantId")),
-                line);
+            var expectChildOnLeft = constName == "_sql_Tags_Junction" || dialect == "Sqlite";
+            var expectedTerm = expectChildOnLeft
+                ? childAlias + "." + Q("TenantId") + " = " + junctionAlias + "." + Q("TenantId")
+                : junctionAlias + "." + Q("TenantId") + " = " + childAlias + "." + Q("TenantId");
+            Assert.Contains(EscapeGeneratedString(expectedTerm), line);
             Assert.DoesNotContain(EscapeGeneratedString(Q("app") + "." + Q("Tags") + "." + Q("TenantId")), line);
             Assert.DoesNotContain(EscapeGeneratedString(Q("app") + "." + Q("PostTag") + "." + Q("TenantId")), line);
         }
@@ -850,9 +852,10 @@ public sealed partial class InquiryGeneratorTests
     {
         var text = GetPostStore(RunGenerator(CompositeChildSource));
 
-        // The single-parent JOIN pairs each junction foreign key with its child key column.
+        // The single-parent JOIN pairs each child key column with its junction foreign key (child on the
+        // left for SQLite so a string key component uses the referenced key column's collation).
         Assert.Contains(
-            "ON \\\"__j\\\".\\\"TenantId\\\" = \\\"Tags\\\".\\\"TenantId\\\" AND \\\"__j\\\".\\\"Slug\\\" = \\\"Tags\\\".\\\"Slug\\\"",
+            "ON \\\"Tags\\\".\\\"TenantId\\\" = \\\"__j\\\".\\\"TenantId\\\" AND \\\"Tags\\\".\\\"Slug\\\" = \\\"__j\\\".\\\"Slug\\\"",
             text);
     }
 
@@ -869,11 +872,11 @@ public sealed partial class InquiryGeneratorTests
 
         // The outer child is aliased so the correlation qualifier is a bare alias, never a table name.
         Assert.Contains("FROM \\\"Tags\\\" \\\"__c\\\" WHERE", text);
-        Assert.Contains("\\\"__j\\\".\\\"TenantId\\\" = \\\"__c\\\".\\\"TenantId\\\" AND \\\"__j\\\".\\\"Slug\\\" = \\\"__c\\\".\\\"Slug\\\"", text);
+        Assert.Contains("\\\"__c\\\".\\\"TenantId\\\" = \\\"__j\\\".\\\"TenantId\\\" AND \\\"__c\\\".\\\"Slug\\\" = \\\"__j\\\".\\\"Slug\\\"", text);
 
-        // The junction batch select aliases its own outer table too: inside its EXISTS the child is in
-        // scope, so an unqualified junction foreign key would bind to the child's same-named column.
-        Assert.Contains("_sql_Tags_Junction = \"SELECT \\\"PostId\\\", \\\"TenantId\\\", \\\"Slug\\\" FROM \\\"PostTag\\\" \\\"__j\\\" WHERE", text);
+        // With a string key component, the junction batch select joins the child table and projects the
+        // child's own key spellings so in-memory stitching matches case-insensitive collations.
+        Assert.Contains("_sql_Tags_Junction = \"SELECT \\\"__j\\\".\\\"PostId\\\", \\\"__c\\\".\\\"TenantId\\\", \\\"__c\\\".\\\"Slug\\\" FROM \\\"PostTag\\\" \\\"__j\\\" JOIN \\\"Tags\\\" \\\"__c\\\" ON \\\"__c\\\".\\\"TenantId\\\" = \\\"__j\\\".\\\"TenantId\\\" AND \\\"__c\\\".\\\"Slug\\\" = \\\"__j\\\".\\\"Slug\\\" WHERE", text);
     }
 
     [Theory]
@@ -1083,7 +1086,7 @@ public sealed partial class InquiryGeneratorTests
             {
                 [InquiryKey] public long Id { get; set; }
 
-                [InquiryManyToMany(typeof(PostTag), nameof(PostTag.PostId), nameof(PostTag.TenantId), nameof(PostTag.Slug))]
+                [InquiryManyToMany(typeof(PostTag), nameof(PostTag.PostId), nameof(PostTag.TenantId), nameof(PostTag.TagCode))]
                 public List<Tag> Tags { get; set; } = new();
             }
 
@@ -1091,7 +1094,7 @@ public sealed partial class InquiryGeneratorTests
             public sealed class Tag
             {
                 [InquiryKey] public int TenantId { get; set; }
-                [InquiryKey(Length = 64)] public string Slug { get; set; } = string.Empty;
+                [InquiryKey] public long TagCode { get; set; }
             }
 
             [InquiryTable("PostTag")]
@@ -1100,7 +1103,7 @@ public sealed partial class InquiryGeneratorTests
                 [InquiryKey] public long Id { get; set; }
                 [InquiryColumn] public long PostId { get; set; }
                 [InquiryColumn] public int? TenantId { get; set; }
-                [InquiryColumn(Length = 64)] public string? Slug { get; set; }
+                [InquiryColumn] public long? TagCode { get; set; }
             }
 
             public partial class PostStore : Inquiry.Stores.InquiryStore<Demo.Post>
@@ -1118,10 +1121,10 @@ public sealed partial class InquiryGeneratorTests
 
         // Each component is read into a local of its OWN (nullable) type, guarded, then unwrapped.
         Assert.Contains("int? _jChildKey0 = ", text);
-        Assert.Contains("string? _jChildKey1 = ", text);
+        Assert.Contains("long? _jChildKey1 = ", text);
         Assert.Contains("if (_jChildKey0 is null) return;", text);
         Assert.Contains("if (_jChildKey1 is null) return;", text);
-        Assert.Contains("TryGetValue((_jChildKey0.Value, _jChildKey1!), out var _child)", text);
+        Assert.Contains("TryGetValue((_jChildKey0.Value, _jChildKey1.Value), out var _child)", text);
 
         // The whole point: nullable components must not leak a warning or error into generated code.
         Assert.Empty(result.Compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));

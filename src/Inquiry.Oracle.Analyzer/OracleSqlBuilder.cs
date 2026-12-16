@@ -61,6 +61,12 @@ internal sealed class OracleSqlBuilder : SqlBuilder
     public override IdentifierComparison ForeignKeyConstraintNameComparison => IdentifierComparison.OrdinalIgnoreCase;
     public override string DialectName => "Oracle";
     public override string ProviderId => "oracle";
+    protected override bool SupportsBinaryDistinctRelationKey => true;
+
+    protected override string BuildDistinctRelationKeySubquery(SqlBuildContext parentContext, string quotedKey)
+        => "SELECT MIN(" + quotedKey + ") AS " + quotedKey + " FROM " + parentContext.Table
+            + WhereSuffix(AppendWhere(quotedKey + " IS NOT NULL", parentContext.ActiveRowPredicate))
+            + " GROUP BY STANDARD_HASH(" + quotedKey + ", 'SHA256')";
     // Measured for #563: scalar parameters beat JSON_TABLE cleanly through 128 values; 256 nears parity.
     // Strings keep JSON_TABLE (#562): VARCHAR2(4000) NULL ON ERROR diverges on >4000-byte UTF-8 values.
     public override int ScalarInListMaxLength => 128;

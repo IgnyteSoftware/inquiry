@@ -6,6 +6,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Numeric concurrency token increment guards now apply across all six providers (SQL Server, PostgreSQL, MySQL, MariaDB, Oracle, and SQLite), preventing unsigned and `sbyte` tokens from wrapping around and preventing wider database columns from advancing past their CLR bounds.
+- Direct and many-to-many eager loads now project parent and child keys for string-backed relationships across all six providers, so in-memory stitching preserves matches that differ only in casing, accents, or trailing spaces under the database collation.
+- SQL Server upserts now wrap all transactional branches in `TRY`/`CATCH` with savepoint rollback and `IDENTITY_INSERT` cleanup so a failed upsert inside a caller transaction no longer leaks `@@TRANCOUNT` or `IDENTITY_INSERT` state.
+
 ## [1.0.0-rc.5] - 2026-12-15
 
 ### Fixed

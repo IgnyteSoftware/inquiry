@@ -37,7 +37,7 @@ The row-version column is included in the `WHERE`, and the new value is the old 
 ```csharp
 private const string _sqlUpdate =
     "UPDATE \"Orders\" SET \"Status\" = @Status, \"RowVersion\" = \"RowVersion\" + 1 " +
-    "WHERE \"OrderID\" = @OrderID AND \"RowVersion\" = @RowVersion";
+    "WHERE \"OrderID\" = @OrderID AND \"RowVersion\" = @RowVersion AND \"RowVersion\" < 2147483647";
 ```
 
 If you call `UpdateAsync` with a stale `order.RowVersion`, zero rows match and the call returns `false`. Compare-and-swap, baked at compile time.
@@ -108,7 +108,7 @@ matches the original value and checks the affected-row count.
 
 - **SQL Server** can use native `ROWVERSION` — declare a non-nullable `byte[]` with `[InquiryConcurrencyToken(DatabaseGenerated = true)]`. Generated schema DDL emits `ROWVERSION NOT NULL`; inserts and bulk inserts omit the column; updates match the original eight-byte token. The returning form materializes the database-generated replacement; the bool form does not refresh the input. `SqlType`, length/precision/scale, defaults, computed expressions, converters, keys, and nullable token shapes are rejected at build time (`INQ068`) because they would weaken that contract.
 - Other providers reject `DatabaseGenerated = true`; use an ORM-managed numeric token there.
-- **SQLite** stores integers in a wider range than some CLR types. When a numeric token cannot advance within its mapped range, single-row updates and soft deletes report a concurrency conflict and restore returns `false`. The stored row stays unchanged. Choose a wider token before reaching the limit.
+- **Numeric token limits** apply across all providers: when a numeric token cannot advance within its mapped range without overflowing or wrapping, single-row updates and soft deletes report a concurrency conflict and restore returns `false`. The stored row stays unchanged. Choose a wider token before reaching the limit.
 - **PostgreSQL** typically uses an integer column with explicit increment (as above), or `xmin` for system-managed.
 - **MySQL** uses an integer column with explicit increment.
 - **Oracle** uses an integer column with explicit increment.

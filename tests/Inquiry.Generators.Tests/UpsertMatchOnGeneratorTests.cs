@@ -55,12 +55,15 @@ public sealed partial class InquiryGeneratorTests
     {
         var text = MatchOnPrefStoreText("SqlServer");
 
-        Assert.Contains(
-            "private const string _sqlUpsert_UpsertAsync = \"BEGIN TRANSACTION; UPDATE [Pref] WITH (UPDLOCK, SERIALIZABLE) SET [Enabled] = @Enabled WHERE [MemberKey] = @MemberKey AND [TypeCode] = @TypeCode; IF @@ROWCOUNT = 0 INSERT INTO [Pref] ([MemberKey], [TypeCode], [Enabled]) VALUES (@MemberKey, @TypeCode, @Enabled); COMMIT TRANSACTION;\";",
-            text);
-        Assert.Contains(
-            "private const string _sqlUpsertReturning_UpsertReturningAsync = \"DECLARE @_out TABLE ([Id] INT NULL, [MemberKey] INT NULL, [TypeCode] NVARCHAR(20) NULL, [Enabled] BIT NULL); BEGIN TRANSACTION; UPDATE [Pref] WITH (UPDLOCK, SERIALIZABLE) SET [Enabled] = @Enabled OUTPUT INSERTED.[Id], INSERTED.[MemberKey], INSERTED.[TypeCode], INSERTED.[Enabled] INTO @_out WHERE [MemberKey] = @MemberKey AND [TypeCode] = @TypeCode; IF @@ROWCOUNT = 0 INSERT INTO [Pref] ([MemberKey], [TypeCode], [Enabled]) OUTPUT INSERTED.[Id], INSERTED.[MemberKey], INSERTED.[TypeCode], INSERTED.[Enabled] INTO @_out VALUES (@MemberKey, @TypeCode, @Enabled); COMMIT TRANSACTION; SELECT [Id], [MemberKey], [TypeCode], [Enabled] FROM @_out\";",
-            text);
+        var upsertSql = GeneratedConst(text, "_sqlUpsert_UpsertAsync");
+        Assert.Contains("SAVE TRANSACTION @_inquiry_savepoint", upsertSql);
+        Assert.Contains("UPDATE [Pref] WITH (UPDLOCK, SERIALIZABLE) SET [Enabled] = @Enabled WHERE [MemberKey] = @MemberKey AND [TypeCode] = @TypeCode; IF @@ROWCOUNT = 0 INSERT INTO [Pref] ([MemberKey], [TypeCode], [Enabled]) VALUES (@MemberKey, @TypeCode, @Enabled);", upsertSql);
+        Assert.Contains("ROLLBACK TRANSACTION @_inquiry_savepoint", upsertSql);
+
+        var returningSql = GeneratedConst(text, "_sqlUpsertReturning_UpsertReturningAsync");
+        Assert.StartsWith("DECLARE @_out TABLE ([Id] INT NULL, [MemberKey] INT NULL, [TypeCode] NVARCHAR(20) NULL, [Enabled] BIT NULL); ", returningSql);
+        Assert.Contains("UPDATE [Pref] WITH (UPDLOCK, SERIALIZABLE) SET [Enabled] = @Enabled OUTPUT INSERTED.[Id], INSERTED.[MemberKey], INSERTED.[TypeCode], INSERTED.[Enabled] INTO @_out WHERE [MemberKey] = @MemberKey AND [TypeCode] = @TypeCode; IF @@ROWCOUNT = 0 INSERT INTO [Pref] ([MemberKey], [TypeCode], [Enabled]) OUTPUT INSERTED.[Id], INSERTED.[MemberKey], INSERTED.[TypeCode], INSERTED.[Enabled] INTO @_out VALUES (@MemberKey, @TypeCode, @Enabled);", returningSql);
+        Assert.EndsWith("SELECT [Id], [MemberKey], [TypeCode], [Enabled] FROM @_out", returningSql);
         Assert.DoesNotContain("_sqlUpsert =", text);
         Assert.DoesNotContain("_sqlInsert", text);
         Assert.DoesNotContain("\"@Id\"", text);

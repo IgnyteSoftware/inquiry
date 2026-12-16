@@ -16,6 +16,12 @@ public abstract class MySqlFamilySqlBuilder : SqlBuilder
     public override string GetPhysicalIdentifierSortKey(string identifier) => FoldAscii(identifier, upper: false);
     public override bool ComputedColumnDeclaresStoreType => true;
     public override bool UseArrayInParameters => true;
+    protected override bool SupportsBinaryDistinctRelationKey => true;
+
+    protected override string BuildDistinctRelationKeySubquery(SqlBuildContext parentContext, string quotedKey)
+        => "SELECT MIN(" + quotedKey + ") AS " + quotedKey + " FROM " + parentContext.Table
+            + WhereSuffix(AppendWhere(quotedKey + " IS NOT NULL", parentContext.ActiveRowPredicate))
+            + " GROUP BY CAST(" + quotedKey + " AS BINARY)";
 
     internal override HandwrittenSqlSyntax HandwrittenSqlSyntax { get; } = new()
     {
