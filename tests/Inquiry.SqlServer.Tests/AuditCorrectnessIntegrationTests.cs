@@ -65,6 +65,18 @@ public sealed class AcClientUpsertItem
     [InquiryColumn(Length = 5)] public string Code { get; set; } = string.Empty;
 }
 
+#pragma warning disable IDE1006
+[InquiryTable("AcReservedParamItems")]
+public sealed class AcReservedParamItem
+{
+    [InquiryKey(IsGenerated = true)] public int? Id { get; set; }
+    [InquiryColumn] public int _inquiry_started_transaction { get; set; }
+    [InquiryColumn] public int _inquiry_savepoint_created { get; set; }
+    [InquiryColumn(Length = 20)] public string _inquiry_savepoint { get; set; } = string.Empty;
+    [InquiryColumn] public int _inquiry_identity_insert { get; set; }
+}
+#pragma warning restore IDE1006
+
 public partial class AcAuthorStore : InquiryStore<AcAuthor>
 {
     [InquirySelectAllEager] public partial Task<IReadOnlyList<AcAuthor>> AllAsync(CancellationToken ct = default);
@@ -107,6 +119,12 @@ public partial class AcClientUpsertItemStore : InquiryStore<AcClientUpsertItem>
     [InquiryUpsert] public partial Task<AcClientUpsertItem?> UpsertReturningAsync(AcClientUpsertItem item, CancellationToken ct = default);
 }
 
+public partial class AcReservedParamItemStore : InquiryStore<AcReservedParamItem>
+{
+    [InquiryUpsert] public partial Task<int> UpsertAsync(AcReservedParamItem item, CancellationToken ct = default);
+    [InquiryUpsert] public partial Task<AcReservedParamItem?> UpsertReturningAsync(AcReservedParamItem item, CancellationToken ct = default);
+}
+
 [Collection(SqlServerCollection.Name)]
 public sealed class AuditCorrectnessIntegrationTests
 {
@@ -119,6 +137,7 @@ public sealed class AuditCorrectnessIntegrationTests
         CREATE TABLE [AcUpsertItems] ([Id] INT IDENTITY(1,1) NOT NULL PRIMARY KEY, [Code] VARCHAR(5) NOT NULL);
         CREATE TABLE [AcUpsertAnchor] ([Id] INT NOT NULL PRIMARY KEY, [Note] VARCHAR(20) NOT NULL);
         CREATE TABLE [AcClientUpsertItems] ([Id] INT NOT NULL PRIMARY KEY, [Code] VARCHAR(5) NOT NULL);
+        CREATE TABLE [AcReservedParamItems] ([Id] INT IDENTITY(1,1) NOT NULL PRIMARY KEY, [_inquiry_started_transaction] INT NOT NULL, [_inquiry_savepoint_created] INT NOT NULL, [_inquiry_savepoint] VARCHAR(20) NOT NULL, [_inquiry_identity_insert] INT NOT NULL);
         """;
 
     private readonly SqlServerContainerFixture _fixture;
@@ -224,5 +243,62 @@ public sealed class AuditCorrectnessIntegrationTests
 
         // Verify the caller's commit actually persisted on a fresh connection (not silently rolled back).
         Assert.Equal("before", (await anchors.GetAsync(1))?.Note);
+    }
+
+    [SkippableFact]
+    public async Task UpsertAllocatesLocalVariablesWithoutCollidingWithEntityParameterNames()
+    {
+        Skip.IfNot(_fixture.IsAvailable, _fixture.SkipReason);
+        await using var harness = await SqlServerTestHarness.CreateFromDdlAsync(_fixture.AdminConnectionString, Ddl, "ac_reserved");
+        var store = harness.GetRequiredService<AcReservedParamItemStore>();
+
+        var inserted = await store.UpsertReturningAsync(new AcReservedParamItem
+        {
+            Id = 7,
+            _inquiry_started_transaction = 11,
+            _inquiry_savepoint_created = 22,
+            _inquiry_savepoint = "alpha",
+            _inquiry_identity_insert = 33,
+        });
+        Assert.NotNull(inserted);
+        Assert.Equal(7, inserted.Id);
+        Assert.Equal(11, inserted._inquiry_started_transaction);
+        Assert.Equal("alpha", inserted._inquiry_savepoint);
+
+        Assert.Equal(1, await store.UpsertAsync(new AcReservedParamItem
+        {
+            Id = 7,
+            _inquiry_started_transaction = 44,
+            _inquiry_savepoint_created = 55,
+            _inquiry_savepoint = "beta",
+            _inquiry_identity_insert = 66,
+        }));
+    }
+
+    [SkippableFact]
+    public async Task UpsertFailureUnderXactAbortPreservesOriginalErrorAndCleansUpIdentityInsert()
+    {
+        Skip.IfNot(_fixture.IsAvailable, _fixture.SkipReason);
+        await using var harness = await SqlServerTestHarness.CreateFromDdlAsync(_fixture.AdminConnectionString, Ddl, "ac_xactabort");
+        var inquiry = harness.GetRequiredService<IInquiry>();
+        var items = harness.GetRequiredService<AcUpsertItemStore>();
+
+        await using (var tx = await inquiry.BeginTransactionAsync())
+        {
+            await tx.ExecuteAsync($"SET XACT_ABORT ON;");
+
+            // With XACT_ABORT ON, XACT_STATE() is -1 inside CATCH; the wrapper must skip savepoint
+            // rollback (avoiding error 3931), clear IDENTITY_INSERT, and rethrow the original error 2628.
+            var ex = await Assert.ThrowsAsync<SqlException>(() =>
+                items.UpsertReturningAsync(new AcUpsertItem { Id = 10, Code = "123456" }));
+            Assert.Equal(2628, ex.Number);
+
+            await tx.ExecuteAsync(
+                $"IF XACT_STATE() <> 0 THROW 51005, 'Expected XACT_ABORT rollback to end transaction', 1; IF @@TRANCOUNT <> 0 THROW 51006, 'Expected zero open transactions after XACT_ABORT', 1;");
+
+            // Verify IDENTITY_INSERT was cleared even when XACT_STATE() was -1 inside CATCH.
+            var generated = await items.UpsertReturningAsync(new AcUpsertItem { Id = null, Code = "AUTO" });
+            Assert.NotNull(generated?.Id);
+        }
     }
 }

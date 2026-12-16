@@ -394,6 +394,8 @@ internal sealed class SqlServerSqlBuilder : SqlBuilder
         var isIdentity = context.KeyColumns[0].IsGenerated && context.KeyColumns[0].TypeClass != DbTypeClass.Guid;
         var declare = returning ? DeclareOutputTable(context) + " " : string.Empty;
         var trailing = returning ? " " + SelectFromOutput(context) : string.Empty;
+        var reserved = CollectUpsertBoundParameters(context);
+        var identityFlag = isIdentity ? AllocateUpsertVariable(reserved, "@_inquiry_identity_insert") : string.Empty;
 
         string elseBranch;
         if (context.SetClauses.Length == 0)
@@ -406,15 +408,17 @@ internal sealed class SqlServerSqlBuilder : SqlBuilder
                 explicitInsertCols,
                 explicitInsertParams,
                 output,
-                isIdentity);
+                isIdentity,
+                reserved,
+                identityFlag);
         }
         else
         {
             var identityOn = isIdentity
-                ? "SET IDENTITY_INSERT " + context.Table + " ON; SET @_inquiry_identity_insert = 1; "
+                ? "SET IDENTITY_INSERT " + context.Table + " ON; SET " + identityFlag + " = 1; "
                 : string.Empty;
             var identityOff = isIdentity
-                ? "SET IDENTITY_INSERT " + context.Table + " OFF; SET @_inquiry_identity_insert = 0; "
+                ? "SET IDENTITY_INSERT " + context.Table + " OFF; SET " + identityFlag + " = 0; "
                 : string.Empty;
             var body =
                 identityOn +
@@ -422,7 +426,7 @@ internal sealed class SqlServerSqlBuilder : SqlBuilder
                 "IF @@ROWCOUNT = 0 " +
                 "INSERT INTO " + context.Table + " (" + explicitInsertCols + ")" + output + " VALUES (" + explicitInsertParams + "); " +
                 identityOff;
-            elseBranch = WrapUpsertInTransaction(context, body, isIdentity);
+            elseBranch = WrapUpsertInTransaction(context, body, isIdentity, reserved, identityFlag);
         }
 
         return
@@ -438,7 +442,7 @@ internal sealed class SqlServerSqlBuilder : SqlBuilder
             trailing;
     }
 
-    private static string BuildGeneratedKeyEmptySetBranch(
+    private string BuildGeneratedKeyEmptySetBranch(
         SqlBuildContext context,
         bool returning,
         string keyColumn,
@@ -446,13 +450,15 @@ internal sealed class SqlServerSqlBuilder : SqlBuilder
         string explicitInsertColumns,
         string explicitInsertParameters,
         string output,
-        bool isIdentity)
+        bool isIdentity,
+        HashSet<string> reserved,
+        string identityFlag)
     {
         var identityOn = isIdentity
-            ? "SET IDENTITY_INSERT " + context.Table + " ON; SET @_inquiry_identity_insert = 1; "
+            ? "SET IDENTITY_INSERT " + context.Table + " ON; SET " + identityFlag + " = 1; "
             : string.Empty;
         var identityOff = isIdentity
-            ? "SET IDENTITY_INSERT " + context.Table + " OFF; SET @_inquiry_identity_insert = 0; "
+            ? "SET IDENTITY_INSERT " + context.Table + " OFF; SET " + identityFlag + " = 0; "
             : string.Empty;
         var insert =
             identityOn +
@@ -468,34 +474,76 @@ internal sealed class SqlServerSqlBuilder : SqlBuilder
             : "IF NOT EXISTS (SELECT 1 FROM " + context.Table + " WITH (UPDLOCK, SERIALIZABLE) WHERE " +
               keyColumn + " = " + keyParameter + ") BEGIN " + insert + "END; ";
 
-        return WrapUpsertInTransaction(context, lockAndInsert, isIdentity);
+        return WrapUpsertInTransaction(context, lockAndInsert, isIdentity, reserved, identityFlag);
     }
 
-    private static string WrapUpsertInTransaction(SqlBuildContext context, string body, bool isIdentity)
+    private HashSet<string> CollectUpsertBoundParameters(SqlBuildContext context)
     {
+        var reserved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var column in context.Columns)
+        {
+            reserved.Add(ParameterName(column.PropertyName));
+        }
+
+        return reserved;
+    }
+
+    private static string AllocateUpsertVariable(HashSet<string> reserved, string baseName, string? body = null)
+    {
+        var name = baseName;
+        var suffix = 0;
+        while (reserved.Contains(name) || (body is not null && UsesVariable(body, name)))
+        {
+            suffix++;
+            name = baseName + suffix.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        }
+
+        reserved.Add(name);
+        return name;
+    }
+
+    private string WrapUpsertInTransaction(
+        SqlBuildContext context,
+        string body,
+        bool isIdentity,
+        HashSet<string>? reserved = null,
+        string? identityFlag = null)
+    {
+        reserved ??= CollectUpsertBoundParameters(context);
+        var startedTx = AllocateUpsertVariable(reserved, "@_inquiry_started_transaction", body);
+        var savepointCreated = AllocateUpsertVariable(reserved, "@_inquiry_savepoint_created", body);
+        var savepoint = AllocateUpsertVariable(reserved, "@_inquiry_savepoint", body);
+        var identityVar = string.Empty;
+        if (isIdentity)
+        {
+            identityVar = identityFlag is { Length: > 0 }
+                ? identityFlag
+                : AllocateUpsertVariable(reserved, "@_inquiry_identity_insert", body);
+        }
+
         var identityDeclare = isIdentity
-            ? "DECLARE @_inquiry_identity_insert bit = 0; "
+            ? "DECLARE " + identityVar + " bit = 0; "
             : string.Empty;
         var identityCleanup = isIdentity
-            ? "IF @_inquiry_identity_insert = 1 " +
-              "BEGIN TRY SET IDENTITY_INSERT " + context.Table + " OFF; SET @_inquiry_identity_insert = 0; END TRY BEGIN CATCH END CATCH; "
+            ? "IF " + identityVar + " = 1 " +
+              "BEGIN TRY SET IDENTITY_INSERT " + context.Table + " OFF; SET " + identityVar + " = 0; END TRY BEGIN CATCH END CATCH; "
             : string.Empty;
 
         return
-            "DECLARE @_inquiry_started_transaction bit = 0; " +
+            "DECLARE " + startedTx + " bit = 0; " +
             identityDeclare +
-            "DECLARE @_inquiry_savepoint_created bit = 0; " +
-            "DECLARE @_inquiry_savepoint nvarchar(32) = N'InquiryUpsert_' + RIGHT(REPLACE(CONVERT(nvarchar(36), NEWID()), N'-', N''), 16); " +
+            "DECLARE " + savepointCreated + " bit = 0; " +
+            "DECLARE " + savepoint + " nvarchar(32) = N'InquiryUpsert_' + RIGHT(REPLACE(CONVERT(nvarchar(36), NEWID()), N'-', N''), 16); " +
             "BEGIN TRY " +
-            "IF @@TRANCOUNT = 0 BEGIN BEGIN TRANSACTION; SET @_inquiry_started_transaction = 1; END " +
-            "ELSE BEGIN SAVE TRANSACTION @_inquiry_savepoint; SET @_inquiry_savepoint_created = 1; END; " +
+            "IF @@TRANCOUNT = 0 BEGIN BEGIN TRANSACTION; SET " + startedTx + " = 1; END " +
+            "ELSE BEGIN SAVE TRANSACTION " + savepoint + "; SET " + savepointCreated + " = 1; END; " +
             body +
-            "IF @_inquiry_started_transaction = 1 COMMIT TRANSACTION; " +
+            "IF " + startedTx + " = 1 COMMIT TRANSACTION; " +
             "END TRY " +
             "BEGIN CATCH " +
             identityCleanup +
-            "IF @_inquiry_started_transaction = 1 BEGIN IF XACT_STATE() <> 0 ROLLBACK TRANSACTION; END " +
-            "ELSE IF @_inquiry_savepoint_created = 1 AND XACT_STATE() = 1 ROLLBACK TRANSACTION @_inquiry_savepoint; " +
+            "IF " + startedTx + " = 1 BEGIN IF XACT_STATE() <> 0 ROLLBACK TRANSACTION; END " +
+            "ELSE IF " + savepointCreated + " = 1 AND XACT_STATE() = 1 ROLLBACK TRANSACTION " + savepoint + "; " +
             "THROW; " +
             "END CATCH; ";
     }
