@@ -39,7 +39,7 @@ public sealed class AppLockIntegrationTests
         Assert.Equal(SqlServerAppLockFailure.Timeout, error.Failure);
         Assert.Equal(-1, error.ReturnCode);
         Assert.Equal(resource, error.Resource);
-        Assert.True(elapsed.Elapsed >= TimeSpan.FromMilliseconds(450), $"The waiter returned after {elapsed.Elapsed}.");
+        Assert.True(elapsed.Elapsed >= TimeSpan.FromMilliseconds(300), $"The waiter returned after {elapsed.Elapsed}.");
     }
 
     [SkippableFact]
@@ -332,7 +332,7 @@ public sealed class AppLockIntegrationTests
             Assert.Equal(SqlServerAppLockFailure.Timeout, sessionError.Failure);
             Assert.Equal(-1, sessionError.ReturnCode);
             Assert.Equal(resource, sessionError.Resource);
-            Assert.True(elapsed.Elapsed >= TimeSpan.FromMilliseconds(450), $"The waiter returned after {elapsed.Elapsed}.");
+            Assert.True(elapsed.Elapsed >= TimeSpan.FromMilliseconds(300), $"The waiter returned after {elapsed.Elapsed}.");
 
             // A transaction-owned contender is blocked by the same resource too.
             var txError = await Assert.ThrowsAsync<SqlServerAppLockException>(

@@ -289,7 +289,10 @@ jobs:
           dotnet run --project eng/Inquiry.ReleaseTools/Inquiry.ReleaseTools.csproj --configuration Release -- verify-bundle . eng/release-manifest.json .artifacts/downloaded "$(git rev-parse HEAD)"
 
       - name: Provision NativeAOT toolchain
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+        run: |
+          if ! { command -v clang >/dev/null 2>&1 || command -v gcc >/dev/null 2>&1; } || ! dpkg -s zlib1g-dev >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+          fi
       - name: Run clean consumers of the verified bundle
         shell: pwsh
         run: ./tests/Inquiry.PackageSmoke/run.ps1 -BundlePath .artifacts/downloaded -ResultsPath "$env:RUNNER_TEMP/package-consumers" -Commit ((git rev-parse HEAD).Trim())
