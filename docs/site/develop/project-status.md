@@ -118,7 +118,7 @@ matrix is described below. Docker-gated suites skip locally (not in CI) when Doc
 The normal CI workflow runs on pull requests targeting `main`, and on merge-queue events:
 **build-and-unit** (generator, runtime, and SQLite suites — no Docker), **aot-smoke** (publishes and
 runs the NativeAOT smoke app), an **integration** matrix (PostgreSQL, MySQL, MariaDB, SQL Server,
-Oracle × net10.0/net11.0 via Testcontainers — exactly 10 required legs), **package-producer**,
+Oracle × net10.0/net11.0 via Testcontainers — 5 provider legs covering both TFMs), **package-producer**,
 the independent **package-verifier**, and **docs** (strict DocFX build and local-link check). The
 optional **package-provenance** job attests the package bundle only in trusted contexts, never for fork
 pull requests. The `ci-required-v1` aggregator runs even after failures and

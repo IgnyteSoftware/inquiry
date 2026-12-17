@@ -2768,7 +2768,11 @@ public sealed partial class InquiryGeneratorTests
         return new GeneratorTestResult(outputCompilation, generatorDiagnostics, driver.GetRunResult());
     }
 
-    private static List<MetadataReference> GetReferences()
+    private static readonly ImmutableArray<MetadataReference> _cachedReferences = CreateBaseReferences();
+
+    private static List<MetadataReference> GetReferences() => [.. _cachedReferences];
+
+    private static ImmutableArray<MetadataReference> CreateBaseReferences()
     {
         var references = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))
             ?.Split(Path.PathSeparator)
@@ -2792,7 +2796,7 @@ public sealed partial class InquiryGeneratorTests
         references.Add(MetadataReference.CreateFromFile(typeof(global::Inquiry.MariaDb.DependencyInjection.MariaDbInquiryServiceCollectionExtensions).Assembly.Location));
         references.Add(MetadataReference.CreateFromFile(typeof(global::Inquiry.Oracle.DependencyInjection.OracleInquiryServiceCollectionExtensions).Assembly.Location));
 
-        return references;
+        return [.. references];
     }
 
     private sealed record GeneratorTestResult(

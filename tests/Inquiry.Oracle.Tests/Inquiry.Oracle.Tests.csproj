@@ -44,6 +44,7 @@
     <Compile Include="..\Inquiry.FeatureCatalog\NativeJson\*.cs" LinkBase="FeatureCatalog\NativeJson" />
     <Compile Include="..\Inquiry.FeatureCatalog\LockingRegression\*.cs" LinkBase="FeatureCatalog\LockingRegression" />
     <Compile Include="..\Shared\RowLockRegressionScenarios.cs" Link="Shared\RowLockRegressionScenarios.cs" />
+    <Compile Include="..\Shared\ParallelCollectionTestFramework.cs" Link="Shared\ParallelCollectionTestFramework.cs" />
   </ItemGroup>
 
   <ItemGroup>

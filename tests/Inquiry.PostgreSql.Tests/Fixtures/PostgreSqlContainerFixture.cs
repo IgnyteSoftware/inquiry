@@ -17,7 +17,10 @@ public sealed class PostgreSqlContainerFixture : IAsyncLifetime
     {
         try
         {
-            _container = new PostgreSqlBuilder("postgres:16-alpine").Build();
+            _container = new PostgreSqlBuilder("postgres:16-alpine")
+                .WithCommand("-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off")
+                .WithTmpfsMount("/var/lib/postgresql/data")
+                .Build();
             await _container.StartAsync();
             AdminConnectionString = _container.GetConnectionString();
             IsAvailable = true;

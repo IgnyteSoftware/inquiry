@@ -94,8 +94,8 @@ and manual dispatches that verify the combined `main` commit before tagging:
 - a **build-and-unit** job — the generator, runtime, and SQLite suites (no Docker);
 - an **aot-smoke** job — publishes the `Inquiry.AotSmoke` sample as a native binary and executes it,
   verifying the NativeAOT story end-to-end;
-- an **integration** job — a matrix of **PostgreSQL, MySQL, MariaDB, SQL Server, and Oracle** live suites, each on
-  **net10.0** and **net11.0** (exactly 10 required legs), provisioned with Testcontainers; and
+- an **integration** job — a matrix of **PostgreSQL, MySQL, MariaDB, SQL Server, and Oracle** live suites (5 provider legs),
+  each building once and running both **net10.0** and **net11.0** against Testcontainers; and
 - a **docs** job — builds the DocFX site with `--warningsAsErrors` and checks every local link. It runs on
   every pull request, so changes to shared MSBuild props and targets are covered too.
 

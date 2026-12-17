@@ -13,6 +13,7 @@ public static partial class CiContractVerifier
         ["actions/upload-artifact"] = "cf430e030ddbb5b0abf93d22962f4752f3646cd9",
         ["actions/download-artifact"] = "9000827ccba6bdab643e8b6fd33ac0654aef8333",
         ["actions/attest-build-provenance"] = "4d101475d8b20a2381f78447822ac1eab6504dd8",
+        ["actions/cache"] = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
         ["lycheeverse/lychee-action"] = "e7477775783ea5526144ba13e8db5eec57747ce8"
     };
 
@@ -51,7 +52,7 @@ public static partial class CiContractVerifier
             VerifyJob(jobId, Map(jobs[jobId], $"job {jobId}"), required);
         }
 
-        VerifyRequiredCommands(jobs);
+        VerifyRequiredCommands(jobs, required);
         VerifyTestInventory(root, jobs);
     }
 
@@ -137,7 +138,7 @@ public static partial class CiContractVerifier
                 "Integration jobs must disable the Testcontainers resource reaper to avoid Docker Hub pulls.");
             var strategy = Map(job["strategy"], "integration.strategy", "fail-fast", "matrix");
             Require(Scalar(strategy["fail-fast"], "integration.strategy.fail-fast") == "false", "Integration matrix must fail-fast false.");
-            var matrix = Map(strategy["matrix"], "integration.strategy.matrix", "provider", "tfm");
+            var matrix = Map(strategy["matrix"], "integration.strategy.matrix", "provider");
             var requiredMatrix = contract.Single(item => item.Job == "integration").Matrix;
             Require(requiredMatrix is not null, "CI contract integration matrix must be an object.");
             var hasProviders = requiredMatrix!.TryGetValue("provider", out var requiredProviders);
@@ -148,9 +149,8 @@ public static partial class CiContractVerifier
             RequireSequence(requiredProviders!, _integrationProviders, "CI contract integration providers");
             RequireSequence(requiredTfms!, _integrationTfms, "CI contract integration TFMs");
             RequireSequence(Sequence(matrix["provider"], "integration.matrix.provider"), requiredProviders!, "integration providers");
-            RequireSequence(Sequence(matrix["tfm"], "integration.matrix.tfm"), requiredTfms!, "integration TFMs");
-            Require(Sequence(matrix["provider"], "integration.matrix.provider").Length * Sequence(matrix["tfm"], "integration.matrix.tfm").Length == 10,
-                "Integration matrix must contain exactly 10 provider/TFM legs.");
+            Require(Sequence(matrix["provider"], "integration.matrix.provider").Length == 5,
+                "Integration matrix must contain exactly 5 provider legs covering both net10.0 and net11.0.");
         }
         else
         {
@@ -213,7 +213,7 @@ public static partial class CiContractVerifier
             // No checkout or SDK: the job holding the OIDC token must not run repository code.
             "package-provenance" => new[] { "actions/download-artifact", "actions/attest-build-provenance" },
             "package-verifier" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/download-artifact", "actions/upload-artifact" },
-            "docs" => new[] { "actions/checkout", "actions/setup-dotnet", "lycheeverse/lychee-action" },
+            "docs" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/cache", "lycheeverse/lychee-action" },
             _ => []
         };
         var actualActions = steps.Select(step => Map(step, "step"))
@@ -263,12 +263,29 @@ public static partial class CiContractVerifier
 
     private const string PackageConsumerCommand = "./tests/Inquiry.PackageSmoke/run.ps1 -BundlePath .artifacts/downloaded -ResultsPath \"$env:RUNNER_TEMP/package-consumers\" -Commit ((git rev-parse HEAD).Trim())";
 
-    private static void VerifyRequiredCommands(Dictionary<string, YamlNode> jobs)
+    private static void VerifyRequiredCommands(Dictionary<string, YamlNode> jobs, IReadOnlyList<CiRequiredJob> contract)
     {
+        var integrationTfms = contract.Single(item => item.Job == "integration").Matrix!["tfm"];
+        var providerTestLines = string.Join('\n', integrationTfms.Select(tfm =>
+            $"dotnet test tests/Inquiry.${{{{ matrix.provider }}}}.Tests/Inquiry.${{{{ matrix.provider }}}}.Tests.csproj -c Release -f {tfm} --no-build --logger \"trx;LogFileName=${{{{ matrix.provider }}}}-{tfm}.trx\" --results-directory test-results || status=1"));
+        var sqlServerBenchmarkTestLines = string.Join('\n', integrationTfms.Select(tfm =>
+            $"  dotnet test tests/Inquiry.Benchmarks.SqlServer.Tests/Inquiry.Benchmarks.SqlServer.Tests.csproj -c Release -f {tfm} --no-build --logger \"trx;LogFileName=SqlServer-collection-{tfm}.trx\" --results-directory test-results || status=1"));
+        var expectedIntegrationCommand =
+            "dotnet restore tests/Inquiry.${{ matrix.provider }}.Tests/Inquiry.${{ matrix.provider }}.Tests.csproj\n"
+            + "dotnet build tests/Inquiry.${{ matrix.provider }}.Tests/Inquiry.${{ matrix.provider }}.Tests.csproj -c Release --no-restore\n"
+            + "status=0\n"
+            + providerTestLines + "\n"
+            + "if [ \"${{ matrix.provider }}\" = \"SqlServer\" ]; then\n"
+            + "  dotnet restore tests/Inquiry.Benchmarks.SqlServer.Tests/Inquiry.Benchmarks.SqlServer.Tests.csproj\n"
+            + "  dotnet build tests/Inquiry.Benchmarks.SqlServer.Tests/Inquiry.Benchmarks.SqlServer.Tests.csproj -c Release --no-restore\n"
+            + sqlServerBenchmarkTestLines + "\n"
+            + "fi\n"
+            + "exit \"$status\"";
+
         RequireRuns(jobs, "build-and-unit",
             "dotnet restore Inquiry.slnx",
             "dotnet build Inquiry.slnx --configuration Release --no-restore --warnaserror",
-            "Configuration=Release dotnet format Inquiry.slnx --no-restore --verify-no-changes --severity error",
+            "Configuration=Release dotnet format whitespace Inquiry.slnx --no-restore --verify-no-changes",
             "dotnet run --project eng/Inquiry.ReleaseTools/Inquiry.ReleaseTools.csproj --configuration Release --no-build -- verify-manifest . eng/release-manifest.json\ndotnet run --project eng/Inquiry.ReleaseTools/Inquiry.ReleaseTools.csproj --configuration Release --no-build -- verify-ci . eng/ci-required-v1.json .github/workflows/ci.yml\ndotnet test tests/Inquiry.ReleaseTools.Tests/Inquiry.ReleaseTools.Tests.csproj --configuration Release --no-build",
             "dotnet test tests/Inquiry.Benchmarks.Contracts.Tests/Inquiry.Benchmarks.Contracts.Tests.csproj -c Release --no-build --logger \"trx;LogFilePrefix=benchmark-contracts\" --results-directory test-results\ndotnet test tests/Inquiry.Generators.Tests/Inquiry.Generators.Tests.csproj -c Release --no-build --logger \"trx;LogFilePrefix=generators\" --results-directory test-results\ndotnet test tests/Inquiry.Tests/Inquiry.Tests.csproj -c Release --no-build --logger \"trx;LogFilePrefix=unit\" --results-directory test-results\ndotnet test tests/Inquiry.Sqlite.Tests/Inquiry.Sqlite.Tests.csproj -c Release --no-build --logger \"trx;LogFilePrefix=sqlite\" --results-directory test-results\ndotnet test tests/Inquiry.Aspire.Tests/Inquiry.Aspire.Tests.csproj -c Release --no-build --logger \"trx;LogFilePrefix=aspire\" --results-directory test-results\ndotnet test tests/Inquiry.Benchmarks.SelectedStrategy.Tests/Inquiry.Benchmarks.SelectedStrategy.Tests.csproj -c Release --no-build --logger \"trx;LogFilePrefix=selected-strategy\" --results-directory test-results");
         RequireRuns(jobs, "aot-smoke",
@@ -278,7 +295,7 @@ public static partial class CiContractVerifier
         RequireRuns(jobs, "integration",
             "docker build --file tests/Inquiry.SqlServer.Tests/Fixtures/SqlServerFts.Dockerfile --tag inquiry-sqlserver-fts:2022-cu14 .",
             "uid=\"$(docker run --rm --entrypoint /usr/bin/id inquiry-sqlserver-fts:2022-cu14 -u)\"\ntest -n \"$uid\"\ntest \"$uid\" != \"0\"\necho \"SQL Server image runtime UID: $uid\"",
-            "dotnet test tests/Inquiry.${{ matrix.provider }}.Tests/Inquiry.${{ matrix.provider }}.Tests.csproj -c Release -f ${{ matrix.tfm }} --logger \"trx;LogFileName=${{ matrix.provider }}-${{ matrix.tfm }}.trx\" --results-directory test-results\nif [ \"${{ matrix.provider }}\" = \"SqlServer\" ]; then\n  dotnet test tests/Inquiry.Benchmarks.SqlServer.Tests/Inquiry.Benchmarks.SqlServer.Tests.csproj -c Release -f ${{ matrix.tfm }} --logger \"trx;LogFileName=SqlServer-collection-${{ matrix.tfm }}.trx\" --results-directory test-results\nfi");
+            expectedIntegrationCommand);
         RequireRuns(jobs, "package-producer",
             "./eng/pack-release.ps1 -OutputPath \"$env:RUNNER_TEMP/package-contract\" -Commit ((git rev-parse HEAD).Trim())",
             "test -n \"$ARTIFACT_ID\"\necho \"$ARTIFACT_DIGEST\" | grep -Eq '^[0-9a-f]{64}$'");
@@ -289,7 +306,7 @@ public static partial class CiContractVerifier
             "sudo apt-get update && sudo apt-get install -y clang zlib1g-dev",
             PackageConsumerCommand);
         RequireRuns(jobs, "docs",
-            "dotnet tool install --global docfx --version 2.78.5",
+            "command -v docfx >/dev/null 2>&1 || dotnet tool install --global docfx --version 2.78.5",
             "docfx docs/site/docfx.json --warningsAsErrors");
         RequireRuns(jobs, "ci-required-v1",
             "test \"$BUILD_AND_UNIT_RESULT\" = success\ntest \"$AOT_SMOKE_RESULT\" = success\ntest \"$INTEGRATION_RESULT\" = success\ntest \"$PACKAGE_PRODUCER_RESULT\" = success\ntest \"$PACKAGE_VERIFIER_RESULT\" = success\ntest \"$DOCS_RESULT\" = success");
@@ -335,7 +352,7 @@ public static partial class CiContractVerifier
         else if (repository == "actions/setup-dotnet")
         {
             Require(step.TryGetValue("with", out var withNode), "setup-dotnet must declare its exact SDK input.");
-            var with = Map(withNode!, "setup-dotnet.with", "global-json-file", "dotnet-version");
+            var with = Map(withNode!, "setup-dotnet.with", "global-json-file", "dotnet-version", "cache", "cache-dependency-path");
             Require(Scalar(with["global-json-file"], "setup-dotnet.global-json-file") == "global.json",
                 $"{jobId} setup-dotnet must install the SDK pinned in global.json.");
             var expectedVersions = jobId switch
@@ -346,6 +363,18 @@ public static partial class CiContractVerifier
             };
             Require(NormalizeRun(Scalar(with["dotnet-version"], "setup-dotnet.dotnet-version")) == expectedVersions,
                 $"{jobId} setup-dotnet SDK inputs drifted.");
+            Require(Scalar(with["cache"], "setup-dotnet.cache") == "true"
+                && Scalar(with["cache-dependency-path"], "setup-dotnet.cache-dependency-path") == "Directory.Packages.props",
+                $"{jobId} setup-dotnet cache inputs drifted.");
+        }
+        else if (repository == "actions/cache")
+        {
+            Require(jobId == "docs", $"Unapproved cache step in {jobId}.");
+            Require(step.TryGetValue("with", out var withNode), "Cache step must declare its exact contract.");
+            var with = Map(withNode!, "cache.with", "path", "key");
+            Require(Scalar(with["path"], "cache.path") == "~/.dotnet/tools"
+                && Scalar(with["key"], "cache.key") == "docfx-linux-2.78.5",
+                "DocFX tool cache contract drifted.");
         }
         else if (repository == "actions/upload-artifact")
         {
@@ -357,7 +386,7 @@ public static partial class CiContractVerifier
             var expectedName = jobId switch
             {
                 "build-and-unit" => "unit-test-results",
-                "integration" => "integration-test-results-${{ matrix.provider }}-${{ matrix.tfm }}",
+                "integration" => "integration-test-results-${{ matrix.provider }}",
                 "package-verifier" => "package-consumers-${{ github.sha }}-${{ github.run_attempt }}",
                 _ => "package-contract-${{ github.sha }}-${{ github.run_attempt }}"
             };

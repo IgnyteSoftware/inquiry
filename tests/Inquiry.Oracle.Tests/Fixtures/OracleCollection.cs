@@ -1,3 +1,7 @@
+[assembly: Xunit.TestFramework(
+    "Inquiry.IntegrationTesting.Xunit.ParallelCollectionTestFramework",
+    "Inquiry.Oracle.Tests")]
+
 namespace Inquiry.Oracle.Tests.Fixtures;
 
 [CollectionDefinition(Name)]

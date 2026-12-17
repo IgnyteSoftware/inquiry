@@ -32,8 +32,15 @@ jobs:
         with:
           global-json-file: global.json
           dotnet-version: 10.0.x
+          cache: true
+          cache-dependency-path: Directory.Packages.props
+      - name: Cache DocFX
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.dotnet/tools
+          key: docfx-linux-2.78.5
       - name: Install DocFX
-        run: dotnet tool install --global docfx --version 2.78.5
+        run: command -v docfx >/dev/null 2>&1 || dotnet tool install --global docfx --version 2.78.5
       - name: Build site with warnings as errors
         run: docfx docs/site/docfx.json --warningsAsErrors
       - name: Validate links

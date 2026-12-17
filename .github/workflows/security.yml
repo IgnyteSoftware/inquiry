@@ -15,6 +15,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: security-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   codeql:
     runs-on: blacksmith-2vcpu-ubuntu-2404
@@ -42,6 +46,8 @@ jobs:
           dotnet-version: |
             10.0.x
             11.0.x
+          cache: true
+          cache-dependency-path: Directory.Packages.props
       - name: Restore
         run: dotnet restore Inquiry.slnx
       - name: Audit for vulnerable packages

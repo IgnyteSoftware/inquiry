@@ -48,6 +48,14 @@ internal sealed class MySqlTestHarness : IAsyncDisposable
         var databaseName = prefix + "_" + Guid.NewGuid().ToString("N");
         var wasCreated = false;
 
+        var connectionString = new MySqlConnectionStringBuilder(adminConnectionString)
+        {
+            Database = databaseName,
+            // Keep MySqlConnector's multi-statement support on for the emulated
+            // INSERT ...; SELECT returning batches.
+            AllowUserVariables = true,
+        }.ToString();
+
         try
         {
             await using (var admin = new MySqlConnection(adminConnectionString))
@@ -59,14 +67,6 @@ internal sealed class MySqlTestHarness : IAsyncDisposable
                 wasCreated = true;
                 databaseCreated?.Invoke(databaseName);
             }
-
-            var connectionString = new MySqlConnectionStringBuilder(adminConnectionString)
-            {
-                Database = databaseName,
-                // Keep MySqlConnector's multi-statement support on for the emulated
-                // INSERT ...; SELECT returning batches.
-                AllowUserVariables = true,
-            }.ToString();
 
             await using (var db = new MySqlConnection(connectionString))
             {
@@ -100,7 +100,7 @@ internal sealed class MySqlTestHarness : IAsyncDisposable
         }
         catch (Exception setupException) when (wasCreated)
         {
-            await MySqlConnection.ClearAllPoolsAsync();
+            await ClearDatabasePoolAsync(connectionString);
             try
             {
                 await DropDatabaseAsync(adminConnectionString, databaseName);
@@ -130,7 +130,7 @@ internal sealed class MySqlTestHarness : IAsyncDisposable
         }
 
         // Force-close pooled connections so DROP DATABASE doesn't fail with "database in use".
-        await MySqlConnection.ClearAllPoolsAsync();
+        await ClearDatabasePoolAsync(ConnectionString);
 
         try
         {
@@ -152,6 +152,21 @@ internal sealed class MySqlTestHarness : IAsyncDisposable
         {
             ExceptionDispatchInfo.Throw(serviceFailure);
         }
+    }
+
+    private static async Task ClearDatabasePoolAsync(string connectionString)
+    {
+        await using (var pooled = new MySqlConnection(connectionString))
+        {
+            await MySqlConnection.ClearPoolAsync(pooled);
+        }
+
+        var bulkConnectionString = new MySqlConnectionStringBuilder(connectionString)
+        {
+            AllowLoadLocalInfile = true,
+        }.ToString();
+        await using var bulkPooled = new MySqlConnection(bulkConnectionString);
+        await MySqlConnection.ClearPoolAsync(bulkPooled);
     }
 
     private static async Task DropDatabaseAsync(string adminConnectionString, string databaseName)

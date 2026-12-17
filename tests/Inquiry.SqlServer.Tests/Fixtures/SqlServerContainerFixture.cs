@@ -13,6 +13,7 @@ public sealed class SqlServerContainerFixture : IAsyncLifetime
     private const string DefaultImage =
         "mcr.microsoft.com/mssql/server:2022-CU14-ubuntu-22.04@sha256:c1aa8afe9b06eab64c9774a4802dcd032205d1be785b1fd51e1c0151e7586b74";
 
+    public const string TmpDataDirectory = "/var/opt/mssql/tmpdata";
     private MsSqlContainer? _container;
 
     public bool IsAvailable { get; private set; }
@@ -30,7 +31,14 @@ public sealed class SqlServerContainerFixture : IAsyncLifetime
 
         try
         {
-            _container = new MsSqlBuilder(selectedImage).Build();
+            _container = new MsSqlBuilder(selectedImage)
+                .WithCreateParameterModifier(parameter =>
+                {
+                    parameter.HostConfig ??= new();
+                    parameter.HostConfig.Tmpfs ??= new Dictionary<string, string>(StringComparer.Ordinal);
+                    parameter.HostConfig.Tmpfs[TmpDataDirectory] = "rw,mode=1777";
+                })
+                .Build();
             await _container.StartAsync();
 
             if (hasImageOverride)
@@ -45,6 +53,7 @@ public sealed class SqlServerContainerFixture : IAsyncLifetime
             }
 
             AdminConnectionString = _container.GetConnectionString();
+            SqlServerTestHarness.TmpDataDirectory = await ProbeTmpDataDirectoryAsync(AdminConnectionString);
 
             if (capabilityIsRequired)
             {
@@ -73,6 +82,37 @@ public sealed class SqlServerContainerFixture : IAsyncLifetime
         }
 
         DockerRequirement.ThrowIfRequiredButUnavailable(IsAvailable, SkipReason);
+    }
+
+    private static async Task<string?> ProbeTmpDataDirectoryAsync(string adminConnectionString)
+    {
+        var probeName = "InquiryTmpProbe_" + Guid.NewGuid().ToString("N");
+        try
+        {
+            await using var admin = new SqlConnection(adminConnectionString);
+            await admin.OpenAsync();
+            await using (var create = admin.CreateCommand())
+            {
+                create.CommandText =
+                    $"CREATE DATABASE [{probeName}] " +
+                    $"ON (NAME = N'{probeName}', FILENAME = N'{TmpDataDirectory}/{probeName}.mdf') " +
+                    $"LOG ON (NAME = N'{probeName}_log', FILENAME = N'{TmpDataDirectory}/{probeName}_log.ldf');";
+                await create.ExecuteNonQueryAsync();
+            }
+
+            await using (var drop = admin.CreateCommand())
+            {
+                drop.CommandText = $"DROP DATABASE [{probeName}];";
+                await drop.ExecuteNonQueryAsync();
+            }
+
+            return TmpDataDirectory;
+        }
+        catch (SqlException)
+        {
+            // Older Linux kernels (< 6.6) do not support O_DIRECT on tmpfs; fall back to default data storage.
+            return null;
+        }
     }
 
     public async Task DisposeAsync()

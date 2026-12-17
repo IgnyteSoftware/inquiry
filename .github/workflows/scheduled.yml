@@ -24,7 +24,6 @@ jobs:
       fail-fast: false
       matrix:
         provider: [PostgreSql, MySql, MariaDb, SqlServer, Oracle]
-        tfm: [net10.0, net11.0]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -33,6 +32,8 @@ jobs:
           dotnet-version: |
             10.0.x
             11.0.x
+          cache: true
+          cache-dependency-path: Directory.Packages.props
       - name: Build pinned SQL Server full-text image
         if: matrix.provider == 'SqlServer'
         run: docker build --file tests/Inquiry.SqlServer.Tests/Fixtures/SqlServerFts.Dockerfile --tag inquiry-sqlserver-fts:2022-cu14 .
@@ -43,13 +44,19 @@ jobs:
           test -n "$uid"
           test "$uid" != "0"
           echo "SQL Server image runtime UID: $uid"
-      - name: Integration tests (${{ matrix.provider }} on ${{ matrix.tfm }})
+      - name: Integration tests (${{ matrix.provider }} on net10.0 and net11.0)
         env:
           INQUIRY_SQLSERVER_IMAGE: ${{ matrix.provider == 'SqlServer' && 'inquiry-sqlserver-fts:2022-cu14' || '' }}
-        run: dotnet test tests/Inquiry.${{ matrix.provider }}.Tests/Inquiry.${{ matrix.provider }}.Tests.csproj -c Release -f ${{ matrix.tfm }} --logger "trx;LogFileName=${{ matrix.provider }}-${{ matrix.tfm }}.trx" --results-directory test-results
+        run: |
+          dotnet restore tests/Inquiry.${{ matrix.provider }}.Tests/Inquiry.${{ matrix.provider }}.Tests.csproj
+          dotnet build tests/Inquiry.${{ matrix.provider }}.Tests/Inquiry.${{ matrix.provider }}.Tests.csproj -c Release --no-restore
+          status=0
+          dotnet test tests/Inquiry.${{ matrix.provider }}.Tests/Inquiry.${{ matrix.provider }}.Tests.csproj -c Release -f net10.0 --no-build --logger "trx;LogFileName=${{ matrix.provider }}-net10.0.trx" --results-directory test-results || status=1
+          dotnet test tests/Inquiry.${{ matrix.provider }}.Tests/Inquiry.${{ matrix.provider }}.Tests.csproj -c Release -f net11.0 --no-build --logger "trx;LogFileName=${{ matrix.provider }}-net11.0.trx" --results-directory test-results || status=1
+          exit "$status"
       - name: Upload integration test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: scheduled-integration-${{ matrix.provider }}-${{ matrix.tfm }}
+          name: scheduled-integration-${{ matrix.provider }}
           path: test-results/

@@ -227,7 +227,7 @@ public static class PackageVerifier
             return $"{Normalize(Path.GetRelativePath(root, path))}:{info.Length}:{info.LastWriteTimeUtc.Ticks}";
         }));
         var evaluated = _projectEvaluationCache.GetOrAdd(root + "\n" + signature, _ => new Lazy<IReadOnlyDictionary<string, (bool IsPackable, string PackageId)>>(
-            () => projectPaths.ToDictionary(path => path, EvaluateProject, StringComparer.OrdinalIgnoreCase),
+            () => EvaluateProjects(projectPaths),
             LazyThreadSafetyMode.ExecutionAndPublication)).Value;
 
         foreach (var projectPath in projectPaths)
@@ -249,6 +249,152 @@ public static class PackageVerifier
         var relative = Normalize(Path.GetRelativePath(root, path));
         var segments = relative.Split('/');
         return segments.Any(segment => segment is ".git" or ".claude" or ".artifacts" or "artifacts" or "bin" or "obj");
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S4036", Justification = "The release tool runs the dotnet host that the build selected on PATH, which is the pinned SDK.")]
+    private static Dictionary<string, (bool IsPackable, string PackageId)> EvaluateProjects(string[] projectPaths)
+    {
+        if (projectPaths.Length == 0)
+        {
+            return new Dictionary<string, (bool IsPackable, string PackageId)>(StringComparer.OrdinalIgnoreCase);
+        }
+
+        if (projectPaths.Length > 1 && TryEvaluateProjectsBatch(projectPaths, out var batchResult))
+        {
+            return batchResult;
+        }
+
+        var evaluated = new ConcurrentDictionary<string, (bool IsPackable, string PackageId)>(StringComparer.OrdinalIgnoreCase);
+        try
+        {
+            Parallel.ForEach(
+                projectPaths,
+                new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount) },
+                path => evaluated[path] = EvaluateProject(path));
+        }
+        catch (AggregateException exception)
+        {
+            var releaseException = exception.Flatten().InnerExceptions.OfType<ReleaseVerificationException>().FirstOrDefault();
+            if (releaseException is not null)
+            {
+                throw releaseException;
+            }
+            throw;
+        }
+
+        return new Dictionary<string, (bool IsPackable, string PackageId)>(evaluated, StringComparer.OrdinalIgnoreCase);
+    }
+
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S4036", Justification = "The release tool runs the dotnet host that the build selected on PATH, which is the pinned SDK.")]
+    private static bool TryEvaluateProjectsBatch(
+        string[] projectPaths,
+        out Dictionary<string, (bool IsPackable, string PackageId)> evaluated)
+    {
+        evaluated = new Dictionary<string, (bool IsPackable, string PackageId)>(StringComparer.OrdinalIgnoreCase);
+        if (projectPaths.Any(static path => path.IndexOfAny(['|', ';', '%', '\r', '\n']) >= 0))
+        {
+            return false;
+        }
+
+        var tempDirectory = Directory.CreateTempSubdirectory("inquiry-msbuild-eval-");
+        try
+        {
+            var targetsPath = Path.Combine(tempDirectory.FullName, "probe.targets");
+            File.WriteAllText(targetsPath, """
+                <Project>
+                  <Target Name="_InquiryEvaluatePackProperties">
+                    <Message Importance="High" Text="INQUIRY_PACK_EVAL|$(MSBuildProjectFullPath)|$(IsPackable)|$(PackageId)" />
+                  </Target>
+                </Project>
+                """);
+
+            var projectDocument = new XDocument(
+                new XElement("Project",
+                    new XElement("ItemGroup",
+                        projectPaths.Select(path => new XElement("_InquiryProject", new XAttribute("Include", Path.GetFullPath(path))))),
+                    new XElement("Target",
+                        new XAttribute("Name", "EvaluateAll"),
+                        new XElement("MSBuild",
+                            new XAttribute("Projects", "@(_InquiryProject)"),
+                            new XAttribute("Targets", "_InquiryEvaluatePackProperties"),
+                            new XAttribute("BuildInParallel", "true"),
+                            new XAttribute("Properties", "Configuration=Release;ContinuousIntegrationBuild=true;CustomAfterMicrosoftCommonTargets=$(_InquiryProbeTargets);CustomAfterMicrosoftCommonCrossTargetingTargets=$(_InquiryProbeTargets)")))));
+            var projectPath = Path.Combine(tempDirectory.FullName, "probe.proj");
+            projectDocument.Save(projectPath);
+
+            var start = new ProcessStartInfo("dotnet")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true
+            };
+            start.ArgumentList.Add("msbuild");
+            start.ArgumentList.Add(projectPath);
+            start.ArgumentList.Add("-nologo");
+            start.ArgumentList.Add("-m");
+            start.ArgumentList.Add("-nr:false");
+            start.ArgumentList.Add("-t:EvaluateAll");
+            start.ArgumentList.Add("-v:minimal");
+            start.ArgumentList.Add("-clp:NoSummary;DisableConsoleColor");
+            start.ArgumentList.Add($"-property:_InquiryProbeTargets={targetsPath}");
+
+            BoundedProcessResult result;
+            try
+            {
+                result = BoundedProcess.Run(start, _projectEvaluationTimeout, _processTerminationTimeout);
+            }
+            catch (Exception exception) when (exception is IOException or Win32Exception or InvalidOperationException)
+            {
+                return false;
+            }
+
+            if (result.TimedOut || !result.StreamsDrained || result.StandardOutputTruncated || result.ExitCode != 0)
+            {
+                return false;
+            }
+
+            const string prefix = "INQUIRY_PACK_EVAL|";
+            foreach (var rawLine in result.StandardOutput.Split('\n'))
+            {
+                var line = rawLine.Trim();
+                var marker = line.IndexOf(prefix, StringComparison.Ordinal);
+                if (marker < 0)
+                {
+                    continue;
+                }
+
+                var parts = line[(marker + prefix.Length)..].Split('|');
+                if (parts.Length != 3)
+                {
+                    return false;
+                }
+
+                var fullPath = Path.GetFullPath(parts[0]);
+                var isPackable = parts[1];
+                var packageId = parts[2];
+                if (isPackable is not ("true" or "false") || string.IsNullOrWhiteSpace(packageId))
+                {
+                    return false;
+                }
+
+                evaluated[fullPath] = (isPackable == "true", packageId);
+            }
+
+            var results = evaluated;
+            return projectPaths.All(path => results.ContainsKey(Path.GetFullPath(path)));
+        }
+        finally
+        {
+            try
+            {
+                tempDirectory.Delete(recursive: true);
+            }
+            catch (IOException)
+            {
+                // Best-effort cleanup of temp directory.
+            }
+        }
     }
 
     [System.Diagnostics.CodeAnalysis.SuppressMessage("Security", "S4036", Justification = "The release tool runs the dotnet host that the build selected on PATH, which is the pinned SDK.")]

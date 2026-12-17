@@ -12,6 +12,14 @@ namespace Inquiry.Generators.Tests;
 /// </summary>
 public sealed class RawSqlAnalyzerTests
 {
+    private static readonly ImmutableArray<MetadataReference> _references =
+    [
+        MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
+        MetadataReference.CreateFromFile(System.Reflection.Assembly.Load("System.Runtime").Location),
+        MetadataReference.CreateFromFile(typeof(System.Data.Common.DbCommand).Assembly.Location),
+        MetadataReference.CreateFromFile(typeof(global::Inquiry.Commands.InquiryCommand).Assembly.Location),
+    ];
+
     private static async Task<ImmutableArray<Diagnostic>> AnalyzeAsync(string body)
     {
         var source = $$"""
@@ -31,13 +39,7 @@ public sealed class RawSqlAnalyzerTests
         var compilation = CSharpCompilation.Create(
             "RawSqlAnalyzerTests",
             new[] { CSharpSyntaxTree.ParseText(source) },
-            new MetadataReference[]
-            {
-                MetadataReference.CreateFromFile(typeof(object).Assembly.Location),
-                MetadataReference.CreateFromFile(System.Reflection.Assembly.Load("System.Runtime").Location),
-                MetadataReference.CreateFromFile(typeof(System.Data.Common.DbCommand).Assembly.Location),
-                MetadataReference.CreateFromFile(typeof(global::Inquiry.Commands.InquiryCommand).Assembly.Location),
-            },
+            _references,
             new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
 
         var withAnalyzers = compilation.WithAnalyzers(ImmutableArray.Create<DiagnosticAnalyzer>(new InquiryRawSqlAnalyzer()));

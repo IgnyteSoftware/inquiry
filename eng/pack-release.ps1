@@ -119,23 +119,32 @@ try {
         throw 'Release manifest verification failed.'
     }
 
-    foreach ($package in $manifest.packages) {
-        $project = Join-Path $snapshotRoot $package.project
-        $arguments = @(
-            'pack', $project,
-            '--configuration', 'Release',
-            '--output', $resolvedOutput,
-            '--no-restore',
-            '-p:ContinuousIntegrationBuild=true',
-            "-p:MinVerVersionOverride=$effectiveVersion",
-            "-p:RepositoryCommit=$Commit",
-            "-p:RepositoryBranch=$effectiveBranch"
-        )
+    $packProj = Join-Path $snapshotParent 'pack-all.proj'
+    $packItems = ($manifest.packages | ForEach-Object {
+        $project = [System.Security.SecurityElement]::Escape((Join-Path $snapshotRoot $_.project))
+        "    <PackProject Include=`"$project`" />"
+    }) -join "`n"
+    @"
+<Project>
+  <ItemGroup>
+$packItems
+  </ItemGroup>
+  <Target Name="PackAll">
+    <MSBuild Projects="@(PackProject)"
+             Targets="Pack"
+             BuildInParallel="true"
+             Properties="Configuration=Release;PackageOutputPath=`$(_PackageOutputPath);ContinuousIntegrationBuild=true;MinVerVersionOverride=`$(_EffectiveVersion);RepositoryCommit=`$(_Commit);RepositoryBranch=`$(_EffectiveBranch)" />
+  </Target>
+</Project>
+"@ | Set-Content -LiteralPath $packProj -Encoding utf8
 
-        & dotnet @arguments
-        if ($LASTEXITCODE -ne 0) {
-            throw "Packing $($package.id) failed."
-        }
+    & dotnet msbuild $packProj -nologo -m -t:PackAll `
+        "-p:_PackageOutputPath=$resolvedOutput" `
+        "-p:_EffectiveVersion=$effectiveVersion" `
+        "-p:_Commit=$Commit" `
+        "-p:_EffectiveBranch=$effectiveBranch"
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Packing the release manifest inventory failed.'
     }
 
     & dotnet tool restore --tool-manifest (Join-Path $snapshotRoot '.config/dotnet-tools.json')
@@ -143,14 +152,14 @@ try {
         throw 'Dotnet tool restore failed in the packing snapshot.'
     }
 
-    & dotnet dotnet-CycloneDX (Join-Path $snapshotRoot 'Inquiry.slnx') --json --output $resolvedOutput --filename sbom.cdx.json
+    & dotnet dotnet-CycloneDX (Join-Path $snapshotRoot 'Inquiry.slnx') --disable-package-restore --json --output $resolvedOutput --filename sbom.cdx.json
     if ($LASTEXITCODE -ne 0) {
         throw 'SBOM generation failed.'
     }
 
     $verifyArguments = @(
         'run', '--project', $toolProject,
-        '--configuration', 'Release', '--',
+        '--configuration', 'Release', '--no-build', '--',
         'verify-bundle', $snapshotRoot, $manifestPath, $resolvedOutput, $Commit
     )
     if ($Tag) {

@@ -76,7 +76,7 @@ Exceptions should be as narrow as possible. Prefer a rule-specific diagnostic en
 
 ## Repository-specific CI order
 
-The template runs `dotnet format` before `dotnet build`. Here the provider source generators attach to consuming projects from the analyzer projects' build output, so a workspace loaded before the build sees no generated code and reports `using Inquiry.Generated;` and similar usings as unnecessary (`IDE0005`). The `build-and-unit` job therefore builds first and runs `Configuration=Release dotnet format ... --no-restore --verify-no-changes --severity error` afterwards, so the format workspace loads the same Release analyzer output. `IDE0005` stays an error. `eng/Inquiry.ReleaseTools/CiContractVerifier.cs` pins this order.
+The template runs `dotnet format` before `dotnet build`. Here the provider source generators attach to consuming projects from the analyzer projects' build output, so a workspace loaded before the build sees no generated code and reports `using Inquiry.Generated;` and similar usings as unnecessary (`IDE0005`). The `build-and-unit` job therefore builds first with `EnforceCodeStyleInBuild=true`, `EnableNETAnalyzers=true`, `SonarAnalyzer.CSharp`, and `--warnaserror` (enforcing `IDE0005`, `IDE0055`, `IDE1006`, and every style/analyzer rule at error severity), and runs `Configuration=Release dotnet format whitespace Inquiry.slnx --no-restore --verify-no-changes` afterwards so whitespace formatting is verified without re-running every analyzer a second time. `eng/Inquiry.ReleaseTools/CiContractVerifier.cs` pins this order.
 
 ## Recorded exceptions
 

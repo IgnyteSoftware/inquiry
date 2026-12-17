@@ -1,5 +1,6 @@
 using Inquiry.Entities;
 using Inquiry.Generated;
+using Inquiry.IntegrationTesting.Xunit;
 using Inquiry.SqlServer.Tests.Fixtures;
 using Inquiry.Stores;
 using Microsoft.Data.SqlClient;
@@ -23,6 +24,7 @@ public partial class TenantGadgetStore : InquiryStore<TenantGadget>
 }
 
 [Collection(SqlServerCollection.Name)]
+[ParallelTestCases]
 public sealed class TvpArtifactIntegrationTests
 {
     private const string GadgetTableDdl =
@@ -145,7 +147,6 @@ public sealed class TvpArtifactIntegrationTests
         }
         finally
         {
-            SqlConnection.ClearAllPools();
             await ExecuteAsync(_fixture.AdminConnectionString, $"IF SUSER_ID(N'{login}') IS NOT NULL DROP LOGIN [{login}];");
         }
     }

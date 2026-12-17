@@ -52,6 +52,7 @@ function New-Consumer([string] $Name, [string] $Tfm, [string[]] $Packages, [stri
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <AssemblyName>Consumer</AssemblyName>
     <TargetFramework>$Tfm</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
@@ -60,8 +61,8 @@ function New-Consumer([string] $Name, [string] $Tfm, [string[]] $Packages, [stri
   </PropertyGroup>
   <ItemGroup>$($references -join "`n")</ItemGroup>
 </Project>
-"@ | Set-Content -LiteralPath (Join-Path $directory 'Consumer.csproj') -Encoding utf8
-    return (Join-Path $directory 'Consumer.csproj')
+"@ | Set-Content -LiteralPath (Join-Path $directory "$Name.csproj") -Encoding utf8
+    return (Join-Path $directory "$Name.csproj")
 }
 
 # Recipe files come from marked fences in the published pages, so the docs cannot drift from what runs here.
@@ -76,27 +77,55 @@ function Copy-Recipe([string] $Recipe, [string] $Directory) {
     return @($files)
 }
 
-function Invoke-Recipe([string] $Recipe, [string[]] $ExpectedFiles, [string[]] $Sources, [string[]] $Packages = @('Ignyte.Inquiry.Sqlite'), [switch] $Logging) {
+function Invoke-BuiltConsumer([string] $Project, [string] $Tfm, [string[]] $Arguments = @(), [string] $WorkingDirectory = '') {
+    $dll = Join-Path (Split-Path -Parent $Project) "bin/Release/$Tfm/Consumer.dll"
+    if ($WorkingDirectory) {
+        Push-Location -LiteralPath $WorkingDirectory
+    }
+    try {
+        $output = @(& dotnet $dll @Arguments 2>&1 | ForEach-Object { "$_" })
+        $exitCode = $LASTEXITCODE
+    }
+    finally {
+        if ($WorkingDirectory) {
+            Pop-Location
+        }
+    }
+    $output | Tee-Object -FilePath (Join-Path $results 'consumers.log') -Append | Out-Host
+    return @{ ExitCode = $exitCode; Output = $output }
+}
+
+function Invoke-BatchBuild([string[]] $Projects) {
+    $solution = Join-Path $workRoot 'consumers.slnx'
+    $items = ($Projects | ForEach-Object {
+        $relative = [System.IO.Path]::GetRelativePath($workRoot, $_).Replace('\', '/')
+        '  <Project Path="' + [System.Security.SecurityElement]::Escape($relative) + '" />'
+    }) -join "`n"
+    @"
+<Solution>
+$items
+</Solution>
+"@ | Set-Content -LiteralPath $solution -Encoding utf8
+    Invoke-Dotnet @('restore', $solution, '--configfile', $config)
+    Invoke-Dotnet @('build', $solution, '-c', 'Release', '--no-restore')
+}
+
+function New-RecipeProject([string] $Recipe, [string[]] $ExpectedFiles, [string[]] $Sources, [string[]] $Packages = @('Ignyte.Inquiry.Sqlite'), [switch] $Logging) {
     $project = New-Consumer "recipe-$Recipe" 'net10.0' $Packages $Sources -Logging:$Logging
     $directory = Split-Path -Parent $project
     $files = Copy-Recipe $Recipe $directory
     if (@(Compare-Object ($files | Sort-Object) ($ExpectedFiles | Sort-Object)).Count -ne 0) {
         throw "Documentation recipe '$Recipe' extracted [$($files -join ', ')], expected [$($ExpectedFiles -join ', ')]."
     }
-    Invoke-Dotnet @('restore', $project, '--configfile', $config, '--no-cache')
-    Invoke-Dotnet @('build', $project, '-c', 'Release', '--no-restore')
+    return $project
+}
+
+function Invoke-Recipe([string] $Recipe, [string] $Project) {
+    $directory = Split-Path -Parent $Project
     # Recipes create their database file in the working directory, which must be new.
-    Push-Location -LiteralPath $directory
-    try {
-        $output = @(& dotnet run --project $project -c Release --no-build 2>&1 | ForEach-Object { "$_" })
-        $exitCode = $LASTEXITCODE
-    }
-    finally {
-        Pop-Location
-    }
-    $output | Tee-Object -FilePath (Join-Path $results 'consumers.log') -Append | Out-Host
-    if ($exitCode -ne 0) { throw "Documentation recipe '$Recipe' failed ($exitCode)." }
-    return $output
+    $run = Invoke-BuiltConsumer $Project 'net10.0' -WorkingDirectory $directory
+    if ($run.ExitCode -ne 0) { throw "Documentation recipe '$Recipe' failed ($($run.ExitCode))." }
+    return $run.Output
 }
 
 # Restore reads only the nuspec, so a candidate copy with a rewritten version stands in for another release.
@@ -141,12 +170,15 @@ $aspireProviders = [ordered]@{
     SqlServer = @{ Drivers = @('Microsoft.Data.SqlClient'); ConnectionString = 'Server=.;Database=orders;Integrated Security=true;TrustServerCertificate=true' }
 }
 
-function Invoke-AspireProviderConsumer([string] $Provider, [string] $Tfm) {
+function New-AspireProviderProject([string] $Provider, [string] $Tfm) {
     $project = New-Consumer "aspire-$Provider-$Tfm" $Tfm @("Ignyte.Inquiry.Aspire.$Provider") @((Join-Path $PSScriptRoot 'AspireProvider.cs')) -AspNetCore
     $source = Join-Path (Split-Path $project) 'AspireProvider.cs'
     Set-Content -LiteralPath $source -Value (Get-Content -Raw -LiteralPath $source).Replace('__PROVIDER__', $Provider) -NoNewline -Encoding utf8
-    Invoke-Dotnet @('restore', $project, '--configfile', $config, '--no-cache')
-    $libraries = @((Get-Content -Raw -LiteralPath (Join-Path (Split-Path $project) 'obj/project.assets.json') | ConvertFrom-Json).libraries.PSObject.Properties.Name)
+    return $project
+}
+
+function Assert-AspireProviderConsumer([string] $Provider, [string] $Tfm, [string] $Project) {
+    $libraries = @((Get-Content -Raw -LiteralPath (Join-Path (Split-Path $Project) 'obj/project.assets.json') | ConvertFrom-Json).libraries.PSObject.Properties.Name)
     $own = $aspireProviders[$Provider].Drivers
     foreach ($other in $aspireProviders.Keys | Where-Object { $_ -ne $Provider }) {
         $forbidden = @("Ignyte.Inquiry.$other", "Ignyte.Inquiry.Aspire.$other") + @($aspireProviders[$other].Drivers | Where-Object { $own -notcontains $_ })
@@ -159,10 +191,8 @@ function Invoke-AspireProviderConsumer([string] $Provider, [string] $Tfm) {
         $extensions11 = @($libraries | Where-Object { $_ -like 'Microsoft.Extensions.*/11.*' })
         if ($extensions11) { throw "The net10.0 Ignyte.Inquiry.Aspire.$Provider consumer restored $($extensions11 -join ', ')." }
     }
-    $output = @(& dotnet run --project $project -c Release --no-restore -- $aspireProviders[$Provider].ConnectionString 2>&1 | ForEach-Object { "$_" })
-    $exitCode = $LASTEXITCODE
-    $output | Tee-Object -FilePath (Join-Path $results 'consumers.log') -Append | Out-Host
-    if ($exitCode -ne 0 -or $output[-1] -cne "ASPIRE-$Provider-OK") { throw "The $Tfm Ignyte.Inquiry.Aspire.$Provider consumer failed ($exitCode)." }
+    $run = Invoke-BuiltConsumer $Project $Tfm @($aspireProviders[$Provider].ConnectionString)
+    if ($run.ExitCode -ne 0 -or $run.Output[-1] -cne "ASPIRE-$Provider-OK") { throw "The $Tfm Ignyte.Inquiry.Aspire.$Provider consumer failed ($($run.ExitCode))." }
     $checks.Add("$Tfm/$Provider/aspire-provider-package")
 }
 
@@ -251,55 +281,85 @@ try {
   <packageSourceMapping><clear /><packageSource key="candidate">$mapping</packageSource><packageSource key="nuget.org"><package pattern="*" /></packageSource></packageSourceMapping>
 </configuration>
 "@ | Set-Content -LiteralPath $config -Encoding utf8
-    $output = @(Invoke-Recipe 'getting-started' @('Shipper.cs', 'ShipperStore.cs', 'Program.cs', 'output.txt') @())
-    $expected = @(Get-Content -LiteralPath (Join-Path $workRoot 'recipe-getting-started/output.txt'))
-    if (($output -join "`n") -cne ($expected -join "`n")) { throw 'The getting-started output differs from its documented output.' }
-    $checks.Add('net10.0/sqlite/docs-recipe-getting-started')
-    $output = @(Invoke-Recipe 'partial-updates' @('schema.sql', 'ContactPatches.cs') @((Join-Path $PSScriptRoot 'PartialUpdatesRecipe.cs')))
-    if ($output[-1] -cne 'PARTIAL-UPDATES-RECIPE-OK') { throw 'The partial-updates recipe did not complete.' }
-    $checks.Add('net10.0/sqlite/docs-recipe-partial-updates')
-    $output = @(Invoke-Recipe 'entity-mapping' @('Models.cs', 'Stores.cs', 'SqlTrace.cs', 'Program.cs', 'output.txt') @())
-    $expected = @(Get-Content -LiteralPath (Join-Path $workRoot 'recipe-entity-mapping/output.txt'))
-    if (($output -join "`n") -cne ($expected -join "`n")) { throw 'The entity-mapping output differs from its documented output.' }
-    $checks.Add('net10.0/sqlite/docs-recipe-entity-mapping')
-    $output = @(Invoke-Recipe 'aggregates' @('Product.cs', 'ProductStore.cs', 'Program.cs', 'output.txt') @())
-    $expected = @(Get-Content -LiteralPath (Join-Path $workRoot 'recipe-aggregates/output.txt'))
-    if (($output -join "`n") -cne ($expected -join "`n")) { throw 'The aggregates output differs from its documented output.' }
-    $checks.Add('net10.0/sqlite/docs-recipe-aggregates')
-    $output = @(Invoke-Recipe 'n-plus-one' @('Order.cs', 'OrderStore.cs', 'NPlusOneExample.cs') @((Join-Path $PSScriptRoot 'NPlusOneRecipe.cs')) @('Ignyte.Inquiry.Sqlite', 'Ignyte.Inquiry.Interceptors') -Logging)
-    if ($output[-1] -cne 'N-PLUS-ONE-RECIPE-OK') { throw 'The N+1 detection recipe did not complete.' }
-    $checks.Add('net10.0/sqlite/docs-recipe-n-plus-one')
+    $recipeProjects = [ordered]@{
+        'getting-started' = New-RecipeProject 'getting-started' @('Shipper.cs', 'ShipperStore.cs', 'Program.cs', 'output.txt') @()
+        'partial-updates' = New-RecipeProject 'partial-updates' @('schema.sql', 'ContactPatches.cs') @((Join-Path $PSScriptRoot 'PartialUpdatesRecipe.cs'))
+        'entity-mapping'  = New-RecipeProject 'entity-mapping' @('Models.cs', 'Stores.cs', 'SqlTrace.cs', 'Program.cs', 'output.txt') @()
+        'aggregates'      = New-RecipeProject 'aggregates' @('Product.cs', 'ProductStore.cs', 'Program.cs', 'output.txt') @()
+        'n-plus-one'      = New-RecipeProject 'n-plus-one' @('Order.cs', 'OrderStore.cs', 'NPlusOneExample.cs') @((Join-Path $PSScriptRoot 'NPlusOneRecipe.cs')) @('Ignyte.Inquiry.Sqlite', 'Ignyte.Inquiry.Interceptors') -Logging
+    }
     $sample = Join-Path $repoRoot 'samples/Inquiry.AotSmoke'
     $journeys = Join-Path $repoRoot 'samples/Inquiry.Journeys'
     $journeySources = @((Get-ChildItem -LiteralPath $journeys -Filter '*.cs').FullName)
     $journeyExpected = @(Get-Content -LiteralPath (Join-Path $journeys 'expected-output.txt'))
     $providers = @{ Sqlite = 'sqlite'; SqlServer = 'sqlserver'; PostgreSql = 'postgresql'; MySql = 'mysql'; MariaDb = 'mariadb'; Oracle = 'oracle' }
+    $providerProjects = [ordered]@{}
+    $crudProjects = [ordered]@{}
+    $companionProjects = [ordered]@{}
+    $aspireProjects = [ordered]@{}
+    $journeyProjects = [ordered]@{}
+    $batchProjects = [System.Collections.Generic.List[string]]::new()
+    foreach ($p in $recipeProjects.Values) { $batchProjects.Add($p) }
     foreach ($tfm in @('net10.0', 'net11.0')) {
         foreach ($provider in ($providers.Keys | Sort-Object)) {
-            $project = New-Consumer "provider-$provider-$tfm" $tfm @("Ignyte.Inquiry.$provider") @((Join-Path $PSScriptRoot 'Program.cs'), (Join-Path $sample 'Widget.cs'))
-            Invoke-Dotnet @('restore', $project, '--configfile', $config, '--no-cache')
-            Invoke-Dotnet @('run', '--project', $project, '-c', 'Release', '--no-restore', '--', $providers[$provider])
+            $p = New-Consumer "provider-$provider-$tfm" $tfm @("Ignyte.Inquiry.$provider") @((Join-Path $PSScriptRoot 'Program.cs'), (Join-Path $sample 'Widget.cs'))
+            $providerProjects["$tfm/$provider"] = $p
+            $batchProjects.Add($p)
+        }
+        $p = New-Consumer "crud-$tfm" $tfm @('Ignyte.Inquiry.Sqlite') @((Join-Path $sample 'Program.cs'), (Join-Path $sample 'Widget.cs'))
+        $crudProjects[$tfm] = $p
+        $batchProjects.Add($p)
+        $p = New-Consumer "companions-$tfm" $tfm @('Ignyte.Inquiry.Aspire', 'Ignyte.Inquiry.Aspire.Sqlite', 'Ignyte.Inquiry.AspNetCore', 'Ignyte.Inquiry.Interceptors', 'Ignyte.Inquiry.Testing', 'Ignyte.Inquiry.Sqlite.Testing', 'Ignyte.Inquiry.Sqlite') @((Join-Path $PSScriptRoot 'Companions.cs')) -AspNetCore
+        $companionProjects[$tfm] = $p
+        $batchProjects.Add($p)
+        foreach ($provider in ($aspireProviders.Keys | Sort-Object)) {
+            $p = New-AspireProviderProject $provider $tfm
+            $aspireProjects["$tfm/$provider"] = $p
+            $batchProjects.Add($p)
+        }
+        $p = New-Consumer "journeys-$tfm" $tfm @('Ignyte.Inquiry.Sqlite') $journeySources
+        $journeyProjects[$tfm] = $p
+        $batchProjects.Add($p)
+    }
+
+    Invoke-BatchBuild $batchProjects.ToArray()
+
+    $output = @(Invoke-Recipe 'getting-started' $recipeProjects['getting-started'])
+    $expected = @(Get-Content -LiteralPath (Join-Path $workRoot 'recipe-getting-started/output.txt'))
+    if (($output -join "`n") -cne ($expected -join "`n")) { throw 'The getting-started output differs from its documented output.' }
+    $checks.Add('net10.0/sqlite/docs-recipe-getting-started')
+    $output = @(Invoke-Recipe 'partial-updates' $recipeProjects['partial-updates'])
+    if ($output[-1] -cne 'PARTIAL-UPDATES-RECIPE-OK') { throw 'The partial-updates recipe did not complete.' }
+    $checks.Add('net10.0/sqlite/docs-recipe-partial-updates')
+    $output = @(Invoke-Recipe 'entity-mapping' $recipeProjects['entity-mapping'])
+    $expected = @(Get-Content -LiteralPath (Join-Path $workRoot 'recipe-entity-mapping/output.txt'))
+    if (($output -join "`n") -cne ($expected -join "`n")) { throw 'The entity-mapping output differs from its documented output.' }
+    $checks.Add('net10.0/sqlite/docs-recipe-entity-mapping')
+    $output = @(Invoke-Recipe 'aggregates' $recipeProjects['aggregates'])
+    $expected = @(Get-Content -LiteralPath (Join-Path $workRoot 'recipe-aggregates/output.txt'))
+    if (($output -join "`n") -cne ($expected -join "`n")) { throw 'The aggregates output differs from its documented output.' }
+    $checks.Add('net10.0/sqlite/docs-recipe-aggregates')
+    $output = @(Invoke-Recipe 'n-plus-one' $recipeProjects['n-plus-one'])
+    if ($output[-1] -cne 'N-PLUS-ONE-RECIPE-OK') { throw 'The N+1 detection recipe did not complete.' }
+    $checks.Add('net10.0/sqlite/docs-recipe-n-plus-one')
+    foreach ($tfm in @('net10.0', 'net11.0')) {
+        foreach ($provider in ($providers.Keys | Sort-Object)) {
+            $run = Invoke-BuiltConsumer $providerProjects["$tfm/$provider"] $tfm @($providers[$provider])
+            if ($run.ExitCode -ne 0) { throw "The $tfm $provider consumer failed ($($run.ExitCode))." }
             $checks.Add("$tfm/$provider/analyzer-and-generated-crud-build")
         }
-        $project = New-Consumer "crud-$tfm" $tfm @('Ignyte.Inquiry.Sqlite') @((Join-Path $sample 'Program.cs'), (Join-Path $sample 'Widget.cs'))
-        Invoke-Dotnet @('restore', $project, '--configfile', $config, '--no-cache')
-        Invoke-Dotnet @('run', '--project', $project, '-c', 'Release', '--no-restore')
+        $run = Invoke-BuiltConsumer $crudProjects[$tfm] $tfm
+        if ($run.ExitCode -ne 0) { throw "The $tfm crud consumer failed ($($run.ExitCode))." }
         $checks.Add("$tfm/sqlite/crud")
-        $project = New-Consumer "companions-$tfm" $tfm @('Ignyte.Inquiry.Aspire', 'Ignyte.Inquiry.Aspire.Sqlite', 'Ignyte.Inquiry.AspNetCore', 'Ignyte.Inquiry.Interceptors', 'Ignyte.Inquiry.Testing', 'Ignyte.Inquiry.Sqlite.Testing', 'Ignyte.Inquiry.Sqlite') @((Join-Path $PSScriptRoot 'Companions.cs')) -AspNetCore
-        Invoke-Dotnet @('restore', $project, '--configfile', $config, '--no-cache')
-        Invoke-Dotnet @('run', '--project', $project, '-c', 'Release', '--no-restore')
+        $run = Invoke-BuiltConsumer $companionProjects[$tfm] $tfm
+        if ($run.ExitCode -ne 0) { throw "The $tfm companions consumer failed ($($run.ExitCode))." }
         $checks.Add("$tfm/companions")
         foreach ($provider in ($aspireProviders.Keys | Sort-Object)) {
-            Invoke-AspireProviderConsumer $provider $tfm
+            Assert-AspireProviderConsumer $provider $tfm $aspireProjects["$tfm/$provider"]
         }
-        $project = New-Consumer "journeys-$tfm" $tfm @('Ignyte.Inquiry.Sqlite') $journeySources
-        Invoke-Dotnet @('restore', $project, '--configfile', $config, '--no-cache')
-        Invoke-Dotnet @('build', $project, '-c', 'Release', '--no-restore')
-        $output = @(& dotnet run --project $project -c Release --no-build 2>&1 | ForEach-Object { "$_" })
-        $exitCode = $LASTEXITCODE
-        $output | Tee-Object -FilePath (Join-Path $results 'consumers.log') -Append | Out-Host
-        if ($exitCode -ne 0) { throw "The $tfm journeys consumer failed ($exitCode)." }
-        if (($output -join "`n") -cne ($journeyExpected -join "`n")) { throw "The $tfm journeys output differs from its expected output." }
+        $run = Invoke-BuiltConsumer $journeyProjects[$tfm] $tfm
+        if ($run.ExitCode -ne 0) { throw "The $tfm journeys consumer failed ($($run.ExitCode))." }
+        if (($run.Output -join "`n") -cne ($journeyExpected -join "`n")) { throw "The $tfm journeys output differs from its expected output." }
         $checks.Add("$tfm/sqlite/journeys")
     }
     # Family packages pin each other exactly (#273), so NuGet must reject a mixed set at restore.
@@ -337,7 +397,7 @@ try {
     & $binary 2>&1 | Tee-Object -FilePath (Join-Path $results 'consumers.log') -Append | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'The actual-package NativeAOT consumer failed.' }
     $checks.Add("net10.0/$RuntimeIdentifier/nativeaot-crud")
-    $project = Join-Path $workRoot 'journeys-net10.0/Consumer.csproj'
+    $project = $journeyProjects['net10.0']
     $nativeOutput = Join-Path $workRoot 'native-journeys-out'
     Invoke-Dotnet @('publish', $project, '-c', 'Release', '-r', $RuntimeIdentifier, '-p:PublishAot=true', "-p:RestoreConfigFile=$config", '-o', $nativeOutput)
     $binary = Join-Path $nativeOutput $(if ($IsWindows) { 'Consumer.exe' } else { 'Consumer' })
