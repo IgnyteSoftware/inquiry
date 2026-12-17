@@ -112,11 +112,11 @@ public sealed class CiContractTests
         }
         else
         {
-            Assert.Contains("-f net11.0 --no-build", workflow, StringComparison.Ordinal);
+            Assert.Contains("/bin/Release/net11.0/", workflow, StringComparison.Ordinal);
             matrix["tfm"]!.AsArray()[1] = "net10.0";
             workflow = workflow.Replace(
-                "-f net11.0 --no-build",
-                "-f net10.0 --no-build",
+                "/bin/Release/net11.0/",
+                "/bin/Release/net10.0/",
                 StringComparison.Ordinal);
         }
 
@@ -164,7 +164,7 @@ public sealed class CiContractTests
     [Theory]
     [InlineData("if: always()", "if: success()")]
     [InlineData("branches: [main]", "branches: [main, prerelease]")]
-    [InlineData("-f net11.0 --no-build", "-f net10.0 --no-build")]
+    [InlineData("/bin/Release/net11.0/", "/bin/Release/net10.0/")]
     [InlineData("fail-fast: false", "fail-fast: \"false\"")]
     [InlineData("name: CI", "name: &workflow-name CI")]
     [InlineData("actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9", "actions/upload-artifact@v7")]

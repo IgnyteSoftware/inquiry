@@ -330,7 +330,7 @@ public sealed class PackageAdversarialTests
                             <MSBuild Projects="@(PackProject)"
                                      Targets="Pack"
                                      BuildInParallel="true"
-                                     Properties="Configuration=Release;PackageOutputPath={System.Security.SecurityElement.Escape(output)};ContinuousIntegrationBuild=true;MinVerVersionOverride={version};RepositoryCommit={commit};RepositoryBranch=refs/heads/main;NoRestore=true" />
+                                     Properties="Configuration=Release;PackageOutputPath={System.Security.SecurityElement.Escape(output)};ContinuousIntegrationBuild=true;MinVerVersionOverride={version};RepositoryCommit={commit};RepositoryBranch=refs/heads/main;NoRestore=true;RunAnalyzers=false" />
                           </Target>
                         </Project>
                         """);
@@ -388,7 +388,7 @@ public sealed class PackageAdversarialTests
                 // checkout — the manifest requires refs/heads/main in the nuspec.
                 _ = Run(root, "dotnet", "pack", project, "--configuration", "Release", "--output", output,
                     "--no-restore", "--disable-build-servers", "-m", "-nr:false", "-p:ContinuousIntegrationBuild=true",
-                    $"-p:MinVerVersionOverride={version}", $"-p:RepositoryCommit={commit}",
+                    "-p:RunAnalyzers=false", $"-p:MinVerVersionOverride={version}", $"-p:RepositoryCommit={commit}",
                     "-p:RepositoryBranch=refs/heads/main");
             }
         }

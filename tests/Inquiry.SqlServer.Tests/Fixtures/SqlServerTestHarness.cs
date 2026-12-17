@@ -83,10 +83,6 @@ internal sealed class SqlServerTestHarness : IAsyncDisposable
 
                 wasCreated = true;
                 databaseCreated?.Invoke(databaseName);
-
-                await using var alterCmd = admin.CreateCommand();
-                alterCmd.CommandText = $"ALTER DATABASE [{quotedName}] SET DELAYED_DURABILITY = FORCED;";
-                await alterCmd.ExecuteNonQueryAsync();
             }
 
             await using (var db = new SqlConnection(connectionString))

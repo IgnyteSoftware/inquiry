@@ -53,7 +53,9 @@ public sealed class SqlServerContainerFixture : IAsyncLifetime
             }
 
             AdminConnectionString = _container.GetConnectionString();
+            await ConfigureModelDatabaseAsync(AdminConnectionString);
             SqlServerTestHarness.TmpDataDirectory = await ProbeTmpDataDirectoryAsync(AdminConnectionString);
+            Console.WriteLine($"SQL Server tmpfs data directory: {SqlServerTestHarness.TmpDataDirectory ?? "fallback"}");
 
             if (capabilityIsRequired)
             {
@@ -82,6 +84,15 @@ public sealed class SqlServerContainerFixture : IAsyncLifetime
         }
 
         DockerRequirement.ThrowIfRequiredButUnavailable(IsAvailable, SkipReason);
+    }
+
+    private static async Task ConfigureModelDatabaseAsync(string adminConnectionString)
+    {
+        await using var admin = new SqlConnection(adminConnectionString);
+        await admin.OpenAsync();
+        await using var cmd = admin.CreateCommand();
+        cmd.CommandText = "ALTER DATABASE [model] SET DELAYED_DURABILITY = FORCED, RECOVERY SIMPLE;";
+        await cmd.ExecuteNonQueryAsync();
     }
 
     private static async Task<string?> ProbeTmpDataDirectoryAsync(string adminConnectionString)

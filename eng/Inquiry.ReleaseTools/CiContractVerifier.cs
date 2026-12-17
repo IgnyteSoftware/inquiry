@@ -63,9 +63,14 @@ public static partial class CiContractVerifier
             .Where(step => step.ContainsKey("run"))
             .Select(step => Scalar(step["run"], "run")));
         var executed = _integrationProviders.SelectMany(provider =>
-                DotnetTestProjectRegex().Matches(
-                    commands.Replace("${{ matrix.provider }}", provider, StringComparison.Ordinal)))
-            .Select(match => match.Groups[1].Value)
+            {
+                var expanded = commands.Replace("${{ matrix.provider }}", provider, StringComparison.Ordinal);
+                var fromProjects = DotnetTestProjectRegex().Matches(expanded)
+                    .Select(match => match.Groups[1].Value);
+                var fromAssemblies = DotnetTestAssemblyRegex().Matches(expanded)
+                    .Select(match => $"tests/{match.Groups[1].Value}/{match.Groups[1].Value}.csproj");
+                return fromProjects.Concat(fromAssemblies);
+            })
             .ToHashSet(StringComparer.Ordinal);
         var nonTestProjects = new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -115,12 +120,13 @@ public static partial class CiContractVerifier
     {
         var allowed = jobId switch
         {
-            "integration" => new[] { "runs-on", "timeout-minutes", "env", "strategy", "steps" },
+            "build-and-unit" => new[] { "runs-on", "timeout-minutes", "outputs", "steps" },
+            "integration" => new[] { "needs", "runs-on", "timeout-minutes", "env", "strategy", "steps" },
             "package-producer" => new[] { "runs-on", "timeout-minutes", "permissions", "outputs", "steps" },
             "package-provenance" => new[] { "if", "needs", "runs-on", "timeout-minutes", "permissions", "steps" },
             "package-verifier" => new[] { "needs", "runs-on", "timeout-minutes", "permissions", "steps" },
             "ci-required-v1" => new[] { "name", "if", "needs", "runs-on", "timeout-minutes", "steps" },
-            "build-and-unit" or "aot-smoke" or "docs" => new[] { "runs-on", "timeout-minutes", "steps" },
+            "aot-smoke" or "docs" => new[] { "runs-on", "timeout-minutes", "steps" },
             _ => new[] { "runs-on", "steps" }
         };
         RequireNoUnknown(job, $"job {jobId}", allowed);
@@ -157,7 +163,11 @@ public static partial class CiContractVerifier
             Require(!job.ContainsKey("strategy"), $"{jobId} must not define a strategy or hidden matrix.");
         }
 
-        if (jobId == "package-verifier")
+        if (jobId == "integration")
+        {
+            RequireSequence(Sequence(job["needs"], "integration.needs"), ["build-and-unit"], "integration needs");
+        }
+        else if (jobId == "package-verifier")
         {
             RequireSequence(Sequence(job["needs"], "package-verifier.needs"), ["package-producer"], "package-verifier needs");
         }
@@ -206,14 +216,14 @@ public static partial class CiContractVerifier
 
         var expectedActions = jobId switch
         {
-            "build-and-unit" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/upload-artifact" },
-            "aot-smoke" => new[] { "actions/checkout", "actions/setup-dotnet" },
-            "integration" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/upload-artifact" },
-            "package-producer" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/upload-artifact" },
+            "build-and-unit" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/cache", "actions/upload-artifact", "actions/upload-artifact" },
+            "aot-smoke" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/cache" },
+            "integration" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/download-artifact", "actions/upload-artifact" },
+            "package-producer" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/cache", "actions/upload-artifact" },
             // No checkout or SDK: the job holding the OIDC token must not run repository code.
             "package-provenance" => new[] { "actions/download-artifact", "actions/attest-build-provenance" },
-            "package-verifier" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/download-artifact", "actions/upload-artifact" },
-            "docs" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/cache", "lycheeverse/lychee-action" },
+            "package-verifier" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/cache", "actions/download-artifact", "actions/upload-artifact" },
+            "docs" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/cache", "actions/cache", "lycheeverse/lychee-action" },
             _ => []
         };
         var actualActions = steps.Select(step => Map(step, "step"))
@@ -222,6 +232,13 @@ public static partial class CiContractVerifier
             .ToArray();
         RequireSequence(actualActions, expectedActions, $"{jobId} action sequence");
 
+        if (jobId == "build-and-unit")
+        {
+            var outputs = Map(job["outputs"], "build-and-unit.outputs", "integration-bins-artifact-id");
+            Require(Scalar(outputs["integration-bins-artifact-id"], "integration-bins-artifact-id")
+                    == "${{ steps.upload-integration-bins.outputs.artifact-id }}",
+                "build-and-unit outputs must be bound to the immutable integration-bins upload identity.");
+        }
         if (jobId == "package-producer")
         {
             var producerPermissions = Map(job["permissions"], "package-producer.permissions", "contents");
@@ -267,33 +284,43 @@ public static partial class CiContractVerifier
     {
         var integrationTfms = contract.Single(item => item.Job == "integration").Matrix!["tfm"];
         var providerTestLines = string.Join('\n', integrationTfms.Select(tfm =>
-            $"dotnet test tests/Inquiry.${{{{ matrix.provider }}}}.Tests/Inquiry.${{{{ matrix.provider }}}}.Tests.csproj -c Release -f {tfm} --no-build --logger \"trx;LogFileName=${{{{ matrix.provider }}}}-{tfm}.trx\" --results-directory test-results || status=1"));
+            $"dotnet test \"tests/Inquiry.${{{{ matrix.provider }}}}.Tests/bin/Release/{tfm}/Inquiry.${{{{ matrix.provider }}}}.Tests.dll\" --logger \"trx;LogFileName=${{{{ matrix.provider }}}}-{tfm}.trx\" --results-directory test-results || status=1"));
         var sqlServerBenchmarkTestLines = string.Join('\n', integrationTfms.Select(tfm =>
-            $"  dotnet test tests/Inquiry.Benchmarks.SqlServer.Tests/Inquiry.Benchmarks.SqlServer.Tests.csproj -c Release -f {tfm} --no-build --logger \"trx;LogFileName=SqlServer-collection-{tfm}.trx\" --results-directory test-results || status=1"));
+            $"  dotnet test tests/Inquiry.Benchmarks.SqlServer.Tests/bin/Release/{tfm}/Inquiry.Benchmarks.SqlServer.Tests.dll --logger \"trx;LogFileName=SqlServer-collection-{tfm}.trx\" --results-directory test-results || status=1"));
         var expectedIntegrationCommand =
-            "dotnet restore tests/Inquiry.${{ matrix.provider }}.Tests/Inquiry.${{ matrix.provider }}.Tests.csproj\n"
-            + "dotnet build tests/Inquiry.${{ matrix.provider }}.Tests/Inquiry.${{ matrix.provider }}.Tests.csproj -c Release --no-restore\n"
+            "tar --zstd -xf \"integration-bins/${{ matrix.provider }}.tar.zst\"\n"
             + "status=0\n"
             + providerTestLines + "\n"
             + "if [ \"${{ matrix.provider }}\" = \"SqlServer\" ]; then\n"
-            + "  dotnet restore tests/Inquiry.Benchmarks.SqlServer.Tests/Inquiry.Benchmarks.SqlServer.Tests.csproj\n"
-            + "  dotnet build tests/Inquiry.Benchmarks.SqlServer.Tests/Inquiry.Benchmarks.SqlServer.Tests.csproj -c Release --no-restore\n"
             + sqlServerBenchmarkTestLines + "\n"
             + "fi\n"
             + "exit \"$status\"";
+        const string expectedPackageIntegrationBinsCommand =
+            "mkdir -p integration-bins\n"
+            + "for provider in PostgreSql MySql MariaDb Oracle; do\n"
+            + "  tar --zstd -cf \"integration-bins/$provider.tar.zst\" \"tests/Inquiry.$provider.Tests/bin/Release\"\n"
+            + "done\n"
+            + "tar --zstd -cf integration-bins/SqlServer.tar.zst tests/Inquiry.SqlServer.Tests/bin/Release tests/Inquiry.Benchmarks.SqlServer.Tests/bin/Release";
+        const string expectedFtsBuildCommand =
+            "fts_hash=\"$(sha256sum tests/Inquiry.SqlServer.Tests/Fixtures/SqlServerFts.Dockerfile | awk '{print $1}')\"\n"
+            + "cached_hash=\"$(docker image inspect --format '{{index .Config.Labels \"inquiry.fts.dockerfile.sha256\"}}' inquiry-sqlserver-fts:2022-cu14 2>/dev/null || true)\"\n"
+            + "if [ \"$cached_hash\" != \"$fts_hash\" ]; then\n"
+            + "  docker build --file tests/Inquiry.SqlServer.Tests/Fixtures/SqlServerFts.Dockerfile --label \"inquiry.fts.dockerfile.sha256=$fts_hash\" --tag inquiry-sqlserver-fts:2022-cu14 .\n"
+            + "fi";
 
         RequireRuns(jobs, "build-and-unit",
             "dotnet restore Inquiry.slnx",
             "dotnet build Inquiry.slnx --configuration Release --no-restore --warnaserror",
             "Configuration=Release dotnet format whitespace Inquiry.slnx --no-restore --verify-no-changes",
             "dotnet run --project eng/Inquiry.ReleaseTools/Inquiry.ReleaseTools.csproj --configuration Release --no-build -- verify-manifest . eng/release-manifest.json\ndotnet run --project eng/Inquiry.ReleaseTools/Inquiry.ReleaseTools.csproj --configuration Release --no-build -- verify-ci . eng/ci-required-v1.json .github/workflows/ci.yml\ndotnet test tests/Inquiry.ReleaseTools.Tests/Inquiry.ReleaseTools.Tests.csproj --configuration Release --no-build",
-            "dotnet test tests/Inquiry.Benchmarks.Contracts.Tests/Inquiry.Benchmarks.Contracts.Tests.csproj -c Release --no-build --logger \"trx;LogFilePrefix=benchmark-contracts\" --results-directory test-results\ndotnet test tests/Inquiry.Generators.Tests/Inquiry.Generators.Tests.csproj -c Release --no-build --logger \"trx;LogFilePrefix=generators\" --results-directory test-results\ndotnet test tests/Inquiry.Tests/Inquiry.Tests.csproj -c Release --no-build --logger \"trx;LogFilePrefix=unit\" --results-directory test-results\ndotnet test tests/Inquiry.Sqlite.Tests/Inquiry.Sqlite.Tests.csproj -c Release --no-build --logger \"trx;LogFilePrefix=sqlite\" --results-directory test-results\ndotnet test tests/Inquiry.Aspire.Tests/Inquiry.Aspire.Tests.csproj -c Release --no-build --logger \"trx;LogFilePrefix=aspire\" --results-directory test-results\ndotnet test tests/Inquiry.Benchmarks.SelectedStrategy.Tests/Inquiry.Benchmarks.SelectedStrategy.Tests.csproj -c Release --no-build --logger \"trx;LogFilePrefix=selected-strategy\" --results-directory test-results");
+            "dotnet test tests/Inquiry.Benchmarks.Contracts.Tests/Inquiry.Benchmarks.Contracts.Tests.csproj -c Release --no-build --logger \"trx;LogFilePrefix=benchmark-contracts\" --results-directory test-results\ndotnet test tests/Inquiry.Generators.Tests/Inquiry.Generators.Tests.csproj -c Release --no-build --logger \"trx;LogFilePrefix=generators\" --results-directory test-results\ndotnet test tests/Inquiry.Tests/Inquiry.Tests.csproj -c Release --no-build --logger \"trx;LogFilePrefix=unit\" --results-directory test-results\ndotnet test tests/Inquiry.Sqlite.Tests/Inquiry.Sqlite.Tests.csproj -c Release --no-build --logger \"trx;LogFilePrefix=sqlite\" --results-directory test-results\ndotnet test tests/Inquiry.Aspire.Tests/Inquiry.Aspire.Tests.csproj -c Release --no-build --logger \"trx;LogFilePrefix=aspire\" --results-directory test-results\ndotnet test tests/Inquiry.Benchmarks.SelectedStrategy.Tests/Inquiry.Benchmarks.SelectedStrategy.Tests.csproj -c Release --no-build --logger \"trx;LogFilePrefix=selected-strategy\" --results-directory test-results",
+            expectedPackageIntegrationBinsCommand);
         RequireRuns(jobs, "aot-smoke",
             "dotnet restore samples/Inquiry.AotSmoke/Inquiry.AotSmoke.csproj",
             "dotnet publish samples/Inquiry.AotSmoke/Inquiry.AotSmoke.csproj -c Release -r linux-x64 --no-restore -o aot-out",
             "out=$(./aot-out/Inquiry.AotSmoke)\necho \"$out\"\necho \"$out\" | grep -q \"AOT-SMOKE-OK\"");
         RequireRuns(jobs, "integration",
-            "docker build --file tests/Inquiry.SqlServer.Tests/Fixtures/SqlServerFts.Dockerfile --tag inquiry-sqlserver-fts:2022-cu14 .",
+            expectedFtsBuildCommand,
             "uid=\"$(docker run --rm --entrypoint /usr/bin/id inquiry-sqlserver-fts:2022-cu14 -u)\"\ntest -n \"$uid\"\ntest \"$uid\" != \"0\"\necho \"SQL Server image runtime UID: $uid\"",
             expectedIntegrationCommand);
         RequireRuns(jobs, "package-producer",
@@ -303,10 +330,10 @@ public static partial class CiContractVerifier
         RequireRuns(jobs, "package-verifier",
             "echo \"$ARTIFACT_ID\" | grep -Eq '^[0-9]+$'\necho \"$ARTIFACT_DIGEST\" | grep -Eq '^[0-9a-f]{64}$'\ncurl --fail --silent --show-error --retry 3 --max-redirs 0 \\\n  --header \"Authorization: Bearer $GH_TOKEN\" \\\n  --header \"X-GitHub-Api-Version: 2022-11-28\" \\\n  \"$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/artifacts/$ARTIFACT_ID/zip\" \\\n  --dump-header artifact.headers --output /dev/null\nartifact_url=\"$(sed -n 's/^location: //Ip' artifact.headers | tr -d '\\r')\"\ncase \"$artifact_url\" in https://*) ;; *) exit 1 ;; esac\ncurl --fail --location --retry 3 --proto '=https' --proto-redir '=https' \\\n  \"$artifact_url\" --output artifact.zip\necho \"$ARTIFACT_DIGEST  artifact.zip\" | sha256sum --check --strict",
             "echo \"$ARTIFACT_DIGEST\" | grep -Eq '^[0-9a-f]{64}$'\ndotnet run --project eng/Inquiry.ReleaseTools/Inquiry.ReleaseTools.csproj --configuration Release -- verify-bundle . eng/release-manifest.json .artifacts/downloaded \"$(git rev-parse HEAD)\"",
-            "sudo apt-get update && sudo apt-get install -y clang zlib1g-dev",
+            "sudo apt-get update && sudo apt-get install -y --no-install-recommends clang zlib1g-dev",
             PackageConsumerCommand);
         RequireRuns(jobs, "docs",
-            "command -v docfx >/dev/null 2>&1 || dotnet tool install --global docfx --version 2.78.5",
+            "if ! command -v docfx >/dev/null 2>&1 || ! docfx --version | grep -Eq '^2\\.78\\.5(\\+|$)'; then\n  dotnet tool update --global docfx --version 2.78.5\nfi",
             "docfx docs/site/docfx.json --warningsAsErrors");
         RequireRuns(jobs, "ci-required-v1",
             "test \"$BUILD_AND_UNIT_RESULT\" = success\ntest \"$AOT_SMOKE_RESULT\" = success\ntest \"$INTEGRATION_RESULT\" = success\ntest \"$PACKAGE_PRODUCER_RESULT\" = success\ntest \"$PACKAGE_VERIFIER_RESULT\" = success\ntest \"$DOCS_RESULT\" = success");
@@ -352,52 +379,92 @@ public static partial class CiContractVerifier
         else if (repository == "actions/setup-dotnet")
         {
             Require(step.TryGetValue("with", out var withNode), "setup-dotnet must declare its exact SDK input.");
-            var with = Map(withNode!, "setup-dotnet.with", "global-json-file", "dotnet-version", "cache", "cache-dependency-path");
-            Require(Scalar(with["global-json-file"], "setup-dotnet.global-json-file") == "global.json",
-                $"{jobId} setup-dotnet must install the SDK pinned in global.json.");
-            var expectedVersions = jobId switch
+            if (jobId == "aot-smoke")
             {
-                "aot-smoke" => "10.0.x",
-                "docs" => "10.0.x",
-                _ => "10.0.x\n11.0.x"
-            };
-            Require(NormalizeRun(Scalar(with["dotnet-version"], "setup-dotnet.dotnet-version")) == expectedVersions,
-                $"{jobId} setup-dotnet SDK inputs drifted.");
-            Require(Scalar(with["cache"], "setup-dotnet.cache") == "true"
-                && Scalar(with["cache-dependency-path"], "setup-dotnet.cache-dependency-path") == "Directory.Packages.props",
-                $"{jobId} setup-dotnet cache inputs drifted.");
+                var with = Map(withNode!, "setup-dotnet.with", "global-json-file");
+                Require(Scalar(with["global-json-file"], "setup-dotnet.global-json-file") == "global.json",
+                    "aot-smoke setup-dotnet must install the SDK pinned in global.json.");
+            }
+            else
+            {
+                var with = Map(withNode!, "setup-dotnet.with", "global-json-file", "dotnet-version");
+                Require(Scalar(with["global-json-file"], "setup-dotnet.global-json-file") == "global.json",
+                    $"{jobId} setup-dotnet must install the SDK pinned in global.json.");
+                var expectedVersions = jobId == "docs" ? "10.0.x" : "10.0.x\n11.0.x";
+                Require(NormalizeRun(Scalar(with["dotnet-version"], "setup-dotnet.dotnet-version")) == expectedVersions,
+                    $"{jobId} setup-dotnet SDK inputs drifted.");
+            }
         }
         else if (repository == "actions/cache")
         {
-            Require(jobId == "docs", $"Unapproved cache step in {jobId}.");
             Require(step.TryGetValue("with", out var withNode), "Cache step must declare its exact contract.");
-            var with = Map(withNode!, "cache.with", "path", "key");
-            Require(Scalar(with["path"], "cache.path") == "~/.dotnet/tools"
-                && Scalar(with["key"], "cache.key") == "docfx-linux-2.78.5",
-                "DocFX tool cache contract drifted.");
+            var stepName = step.TryGetValue("name", out var nameNode) ? Scalar(nameNode, "cache.name") : string.Empty;
+            if (jobId == "docs" && stepName == "Cache DocFX")
+            {
+                var with = Map(withNode!, "cache.with", "path", "key");
+                Require(Scalar(with["path"], "cache.path") == "~/.dotnet/tools"
+                    && Scalar(with["key"], "cache.key") == "docfx-linux-2.78.5",
+                    "DocFX tool cache contract drifted.");
+            }
+            else if (jobId == "build-and-unit" && stepName == "Cache NuGet packages")
+            {
+                var with = Map(withNode!, "cache.with", "path", "key");
+                Require(Scalar(with["path"], "cache.path") == "~/.nuget/packages"
+                    && Scalar(with["key"], "cache.key") == "nuget-full-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}",
+                    "build-and-unit NuGet cache contract drifted.");
+            }
+            else if (jobId is "aot-smoke" or "package-producer" or "package-verifier" or "docs"
+                && stepName == "Cache NuGet packages")
+            {
+                var with = Map(withNode!, "cache.with", "path", "key", "restore-keys");
+                Require(Scalar(with["path"], "cache.path") == "~/.nuget/packages"
+                    && Scalar(with["key"], "cache.key") == $"nuget-{jobId}-linux-${{{{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}}}"
+                    && Scalar(with["restore-keys"], "cache.restore-keys") == "nuget-full-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}",
+                    $"{jobId} NuGet cache contract drifted.");
+            }
+            else
+            {
+                throw new ReleaseVerificationException($"Unapproved cache step in {jobId}: {stepName}.");
+            }
         }
         else if (repository == "actions/upload-artifact")
         {
             Require(step.TryGetValue("with", out var withNode), "Artifact upload must declare its exact contract.");
-            var with = Map(withNode!, "upload-artifact.with", "name", "path", "if-no-files-found", "retention-days");
-            Require(Scalar(with["if-no-files-found"], "upload.if-no-files-found") == "error", "Artifact upload must fail when files are absent.");
-            var expectedRetention = jobId is "package-producer" or "package-verifier" ? "30" : "7";
-            Require(Scalar(with["retention-days"], "upload.retention-days") == expectedRetention, "Artifact retention contract drifted.");
-            var expectedName = jobId switch
+            var stepName = step.TryGetValue("name", out var nameNode) ? Scalar(nameNode, "upload.name") : string.Empty;
+            if (jobId == "build-and-unit" && stepName == "Upload compiled integration test suites")
             {
-                "build-and-unit" => "unit-test-results",
-                "integration" => "integration-test-results-${{ matrix.provider }}",
-                "package-verifier" => "package-consumers-${{ github.sha }}-${{ github.run_attempt }}",
-                _ => "package-contract-${{ github.sha }}-${{ github.run_attempt }}"
-            };
-            var expectedPath = jobId switch
+                Require(step.TryGetValue("id", out var idNode) && Scalar(idNode, "upload.id") == "upload-integration-bins",
+                    "Integration binaries upload must expose exact step id upload-integration-bins.");
+                var with = Map(withNode!, "upload-artifact.with", "name", "path", "compression-level", "if-no-files-found", "retention-days");
+                Require(Scalar(with["name"], "upload.name") == "integration-bins-${{ github.sha }}-${{ github.run_attempt }}"
+                    && Scalar(with["path"], "upload.path") == "integration-bins/"
+                    && Scalar(with["compression-level"], "upload.compression-level") == "0"
+                    && Scalar(with["if-no-files-found"], "upload.if-no-files-found") == "error"
+                    && Scalar(with["retention-days"], "upload.retention-days") == "7",
+                    "Integration binaries upload contract drifted.");
+            }
+            else
             {
-                "package-producer" => "${{ runner.temp }}/package-contract/",
-                "package-verifier" => "${{ runner.temp }}/package-consumers/",
-                _ => "test-results/"
-            };
-            Require(Scalar(with["name"], "upload.name") == expectedName && Scalar(with["path"], "upload.path") == expectedPath,
-                "Artifact upload name/path contract drifted.");
+                var with = Map(withNode!, "upload-artifact.with", "name", "path", "if-no-files-found", "retention-days");
+                Require(Scalar(with["if-no-files-found"], "upload.if-no-files-found") == "error", "Artifact upload must fail when files are absent.");
+                var expectedRetention = jobId is "package-producer" or "package-verifier" ? "30" : "7";
+                Require(Scalar(with["retention-days"], "upload.retention-days") == expectedRetention, "Artifact retention contract drifted.");
+                var expectedName = jobId switch
+                {
+                    "build-and-unit" => "unit-test-results",
+                    "integration" => "integration-test-results-${{ matrix.provider }}",
+                    "package-verifier" => "package-consumers-${{ github.sha }}-${{ github.run_attempt }}",
+                    _ => "package-contract-${{ github.sha }}-${{ github.run_attempt }}"
+                };
+                var expectedPath = jobId switch
+                {
+                    "package-producer" => "${{ runner.temp }}/package-contract/",
+                    "package-verifier" => "${{ runner.temp }}/package-consumers/",
+                    _ => "test-results/"
+                };
+                Require(Scalar(with["name"], "upload.name") == expectedName && Scalar(with["path"], "upload.path") == expectedPath,
+                    "Artifact upload name/path contract drifted.");
+            }
         }
         else if (repository == "actions/attest-build-provenance")
         {
@@ -418,10 +485,20 @@ public static partial class CiContractVerifier
         {
             Require(step.TryGetValue("with", out var withNode), "Artifact download must declare its exact contract.");
             var with = Map(withNode!, "download-artifact.with", "artifact-ids", "path", "merge-multiple");
-            Require(Scalar(with["artifact-ids"], "download.artifact-ids") == "${{ needs.package-producer.outputs.artifact-id }}"
-                && Scalar(with["path"], "download.path") == ".artifacts/downloaded"
-                && Scalar(with["merge-multiple"], "download.merge-multiple") == "true",
-                "Artifact download must use the immutable producer ID and exact verifier path.");
+            if (jobId == "integration")
+            {
+                Require(Scalar(with["artifact-ids"], "download.artifact-ids") == "${{ needs.build-and-unit.outputs.integration-bins-artifact-id }}"
+                    && Scalar(with["path"], "download.path") == "integration-bins"
+                    && Scalar(with["merge-multiple"], "download.merge-multiple") == "true",
+                    "Integration artifact download must use the immutable build-and-unit ID and exact extraction path.");
+            }
+            else
+            {
+                Require(Scalar(with["artifact-ids"], "download.artifact-ids") == "${{ needs.package-producer.outputs.artifact-id }}"
+                    && Scalar(with["path"], "download.path") == ".artifacts/downloaded"
+                    && Scalar(with["merge-multiple"], "download.merge-multiple") == "true",
+                    "Artifact download must use the immutable producer ID and exact verifier path.");
+            }
         }
     }
 
@@ -610,6 +687,9 @@ public static partial class CiContractVerifier
 
     [System.Text.RegularExpressions.GeneratedRegex(@"dotnet test (tests/\S+\.csproj)", System.Text.RegularExpressions.RegexOptions.None, 1000)]
     private static partial System.Text.RegularExpressions.Regex DotnetTestProjectRegex();
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"dotnet test ""?tests/(Inquiry\.[^/\s""]+)/bin/Release/[^/\s""]+/\1\.dll""?", System.Text.RegularExpressions.RegexOptions.None, 1000)]
+    private static partial System.Text.RegularExpressions.Regex DotnetTestAssemblyRegex();
 
     private static void Require(bool condition, string message)
     {
