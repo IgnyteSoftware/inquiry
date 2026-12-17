@@ -123,7 +123,7 @@ public static partial class CiContractVerifier
             _ => new[] { "runs-on", "steps" }
         };
         RequireNoUnknown(job, $"job {jobId}", allowed);
-        Require(Scalar(job["runs-on"], $"{jobId}.runs-on") == "ubuntu-24.04", $"{jobId} must run on ubuntu-24.04.");
+        Require(Scalar(job["runs-on"], $"{jobId}.runs-on") == "blacksmith-2vcpu-ubuntu-2404", $"{jobId} must run on blacksmith-2vcpu-ubuntu-2404.");
         Require(!job.ContainsKey("continue-on-error"), $"{jobId} must not continue on error.");
 
         if (jobId == "integration")
