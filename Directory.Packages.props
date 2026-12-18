@@ -96,7 +96,7 @@
        pulls it in, so the hosting versions stay scoped to the projects that reference them. -->
   <ItemGroup Condition="'$(MSBuildProjectName)' == 'Inquiry.Aspire'">
     <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.16" />
-    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
+    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.22.0" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(MSBuildProjectName)' == 'Inquiry.Aspire.Tests'">
