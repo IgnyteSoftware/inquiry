@@ -1,0 +1,49 @@
+name: Populate NuGet cache
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/nuget-cache.yml'
+      - 'global.json'
+      - 'nuget.config'
+      - '**/packages.lock.json'
+      - '**/*.csproj'
+      - '**/*.props'
+      - '**/*.targets'
+      - 'Inquiry.slnx'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nuget-cache-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  restore:
+    if: github.ref == 'refs/heads/main'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Cache NuGet packages
+        id: nuget
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/.nuget/packages
+          key: nuget-full-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
+      - name: Install .NET
+        if: steps.nuget.outputs.cache-hit != 'true'
+        uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
+        with:
+          global-json-file: global.json
+          dotnet-version: |
+            10.0.x
+            11.0.x
+      - name: Restore packages
+        if: steps.nuget.outputs.cache-hit != 'true'
+        run: dotnet restore Inquiry.slnx

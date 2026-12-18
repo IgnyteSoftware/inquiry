@@ -13,7 +13,7 @@ public static partial class CiContractVerifier
         ["actions/upload-artifact"] = "cf430e030ddbb5b0abf93d22962f4752f3646cd9",
         ["actions/download-artifact"] = "9000827ccba6bdab643e8b6fd33ac0654aef8333",
         ["actions/attest-build-provenance"] = "4d101475d8b20a2381f78447822ac1eab6504dd8",
-        ["actions/cache"] = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
+        ["actions/cache/restore"] = "55cc8345863c7cc4c66a329aec7e433d2d1c52a9",
         ["lycheeverse/lychee-action"] = "e7477775783ea5526144ba13e8db5eec57747ce8"
     };
 
@@ -124,7 +124,7 @@ public static partial class CiContractVerifier
             .Where(step => step.TryGetValue("uses", out _))
             .Select(step => Scalar(step["uses"], "step.uses").Split('@')[0])
             .ToArray();
-        RequireSequence(actualActions, ["actions/checkout", "actions/setup-dotnet", "actions/cache", "actions/upload-artifact"],
+        RequireSequence(actualActions, ["actions/checkout", "actions/setup-dotnet", "actions/cache/restore", "actions/upload-artifact"],
             "integration-full action sequence");
 
         var providerTestLines = string.Join('\n', _integrationTfms.Select(tfm =>
@@ -301,13 +301,13 @@ public static partial class CiContractVerifier
 
         var expectedActions = jobId switch
         {
-            "build-and-unit" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/cache", "actions/upload-artifact" },
-            "aot-smoke" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/cache" },
-            "package-producer" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/cache", "actions/upload-artifact" },
+            "build-and-unit" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/cache/restore", "actions/upload-artifact" },
+            "aot-smoke" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/cache/restore" },
+            "package-producer" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/cache/restore", "actions/upload-artifact" },
             // No checkout or SDK: the job holding the OIDC token must not run repository code.
             "package-provenance" => new[] { "actions/download-artifact", "actions/attest-build-provenance" },
-            "package-verifier" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/cache", "actions/download-artifact", "actions/upload-artifact" },
-            "docs" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/cache", "actions/cache", "lycheeverse/lychee-action" },
+            "package-verifier" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/cache/restore", "actions/download-artifact", "actions/upload-artifact" },
+            "docs" => new[] { "actions/checkout", "actions/setup-dotnet", "actions/cache/restore", "actions/cache/restore", "lycheeverse/lychee-action" },
             _ => []
         };
         var actualActions = steps.Select(step => Map(step, "step"))
@@ -319,7 +319,7 @@ public static partial class CiContractVerifier
         if (jobId == "docs")
         {
             var cacheNames = steps.Select(step => Map(step, "step"))
-                .Where(step => step.TryGetValue("uses", out var uses) && Scalar(uses, "step.uses").StartsWith("actions/cache@", StringComparison.Ordinal))
+                .Where(step => step.TryGetValue("uses", out var uses) && Scalar(uses, "step.uses").StartsWith("actions/cache/restore@", StringComparison.Ordinal))
                 .Select(step => step.TryGetValue("name", out var name) ? Scalar(name, "step.name") : string.Empty)
                 .ToArray();
             RequireSequence(cacheNames, ["Cache NuGet packages", "Cache DocFX"], "docs cache steps");
@@ -449,7 +449,7 @@ public static partial class CiContractVerifier
                     $"{jobId} setup-dotnet SDK inputs drifted.");
             }
         }
-        else if (repository == "actions/cache")
+        else if (repository == "actions/cache/restore")
         {
             Require(step.TryGetValue("with", out var withNode), "Cache step must declare its exact contract.");
             var stepName = step.TryGetValue("name", out var nameNode) ? Scalar(nameNode, "cache.name") : string.Empty;
@@ -460,28 +460,12 @@ public static partial class CiContractVerifier
                     && Scalar(with["key"], "cache.key") == "docfx-linux-2.78.5",
                     "DocFX tool cache contract drifted.");
             }
-            else if (jobId == "build-and-unit" && stepName == "Cache NuGet packages")
+            else if (stepName == "Cache NuGet packages" && jobId is "build-and-unit" or "integration-full" or "aot-smoke" or "package-producer" or "package-verifier" or "docs")
             {
                 var with = Map(withNode!, "cache.with", "path", "key");
+                const string key = "nuget-full-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}";
                 Require(Scalar(with["path"], "cache.path") == "~/.nuget/packages"
-                    && Scalar(with["key"], "cache.key") == "nuget-full-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}",
-                    "build-and-unit NuGet cache contract drifted.");
-            }
-            else if (jobId == "integration-full" && stepName == "Cache NuGet packages")
-            {
-                var with = Map(withNode!, "cache.with", "path", "key", "restore-keys");
-                Require(Scalar(with["path"], "cache.path") == "~/.nuget/packages"
-                    && Scalar(with["key"], "cache.key") == "nuget-scheduled-${{ matrix.provider }}-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}"
-                    && Scalar(with["restore-keys"], "cache.restore-keys") == "nuget-full-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}",
-                    "integration-full NuGet cache contract drifted.");
-            }
-            else if (jobId is "aot-smoke" or "package-producer" or "package-verifier" or "docs"
-                && stepName == "Cache NuGet packages")
-            {
-                var with = Map(withNode!, "cache.with", "path", "key", "restore-keys");
-                Require(Scalar(with["path"], "cache.path") == "~/.nuget/packages"
-                    && Scalar(with["key"], "cache.key") == $"nuget-{jobId}-linux-${{{{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}}}"
-                    && Scalar(with["restore-keys"], "cache.restore-keys") == "nuget-full-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}",
+                    && Scalar(with["key"], "cache.key") == key,
                     $"{jobId} NuGet cache contract drifted.");
             }
             else

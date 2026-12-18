@@ -29,7 +29,7 @@ jobs:
             10.0.x
             11.0.x
       - name: Cache NuGet packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
           key: nuget-full-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
@@ -69,11 +69,10 @@ jobs:
         with:
           global-json-file: global.json
       - name: Cache NuGet packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
-          key: nuget-aot-smoke-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
-          restore-keys: nuget-full-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
+          key: nuget-full-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
       # Restore without -r: a global RID would apply to every referenced library and rewrite its lock file.
       - name: Restore AOT smoke app
         run: dotnet restore samples/Inquiry.AotSmoke/Inquiry.AotSmoke.csproj
@@ -105,11 +104,10 @@ jobs:
             10.0.x
             11.0.x
       - name: Cache NuGet packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
-          key: nuget-package-producer-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
-          restore-keys: nuget-full-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
+          key: nuget-full-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
       - name: Pack and verify the exact manifest inventory
         shell: pwsh
         run: ./eng/pack-release.ps1 -OutputPath "$env:RUNNER_TEMP/package-contract" -Commit ((git rev-parse HEAD).Trim())
@@ -170,11 +168,10 @@ jobs:
             10.0.x
             11.0.x
       - name: Cache NuGet packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
-          key: nuget-package-verifier-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
-          restore-keys: nuget-full-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
+          key: nuget-full-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
       - name: Verify the stored artifact archive digest
         env:
           ARTIFACT_ID: ${{ needs.package-producer.outputs.artifact-id }}
@@ -233,13 +230,12 @@ jobs:
           global-json-file: global.json
           dotnet-version: 10.0.x
       - name: Cache NuGet packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.nuget/packages
-          key: nuget-docs-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
-          restore-keys: nuget-full-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
+          key: nuget-full-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
       - name: Cache DocFX
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.dotnet/tools
           key: docfx-linux-2.78.5
