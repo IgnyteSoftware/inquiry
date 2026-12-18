@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   integration-full:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: ${{ github.event_name == 'schedule' && 'blacksmith-2vcpu-ubuntu-2404;scheduling=flex' || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 40
     env:
       # Docker is available on GitHub runners; a silently-skipped suite must not pass a scheduled

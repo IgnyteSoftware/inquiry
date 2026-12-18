@@ -80,8 +80,8 @@ public static partial class CiContractVerifier
         var integration = Map(jobs["integration-full"], "job integration-full");
         RequireNoUnknown(integration, "job integration-full", "runs-on", "timeout-minutes", "env", "strategy", "steps");
         Require(!integration.ContainsKey("continue-on-error"), "integration-full must not continue on error.");
-        Require(Scalar(integration["runs-on"], "integration-full.runs-on") == "blacksmith-2vcpu-ubuntu-2404",
-            "Scheduled integration must run on blacksmith-2vcpu-ubuntu-2404.");
+        Require(Scalar(integration["runs-on"], "integration-full.runs-on") == "${{ github.event_name == 'schedule' && 'blacksmith-2vcpu-ubuntu-2404;scheduling=flex' || 'blacksmith-2vcpu-ubuntu-2404' }}",
+            "Only scheduled integration runs may use Flex. Release and manual runs require standard scheduling on blacksmith-2vcpu-ubuntu-2404.");
         var env = Map(integration["env"], "integration-full.env", "INQUIRY_REQUIRE_DOCKER", "TESTCONTAINERS_RYUK_DISABLED");
         Require(Scalar(env["INQUIRY_REQUIRE_DOCKER"], "integration-full.env.INQUIRY_REQUIRE_DOCKER") == "1",
             "Scheduled integration must fail closed when Docker is unavailable.");
