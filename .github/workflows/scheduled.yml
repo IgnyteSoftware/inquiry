@@ -1,9 +1,10 @@
-name: Scheduled (full TFM matrix)
+name: Scheduled Integration (full TFM matrix)
 on:
   schedule:
-    # Weekly, Mondays 06:00 UTC. Repeats the full two-TFM provider matrix that PRs already
-    # run, re-verifying every provider against current container images.
-    - cron: '0 6 * * 1'
+    # Daily, 06:00 UTC. Runs the full five-provider, two-TFM live database integration matrix
+    # (and gates tagged releases via workflow_call) without running Docker DB suites on every PR.
+    - cron: '0 6 * * *'
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -62,6 +63,12 @@ jobs:
           status=0
           dotnet test tests/Inquiry.${{ matrix.provider }}.Tests/Inquiry.${{ matrix.provider }}.Tests.csproj -c Release -f net10.0 --no-build --logger "trx;LogFileName=${{ matrix.provider }}-net10.0.trx" --results-directory test-results || status=1
           dotnet test tests/Inquiry.${{ matrix.provider }}.Tests/Inquiry.${{ matrix.provider }}.Tests.csproj -c Release -f net11.0 --no-build --logger "trx;LogFileName=${{ matrix.provider }}-net11.0.trx" --results-directory test-results || status=1
+          if [ "${{ matrix.provider }}" = "SqlServer" ]; then
+            dotnet restore tests/Inquiry.Benchmarks.SqlServer.Tests/Inquiry.Benchmarks.SqlServer.Tests.csproj
+            dotnet build tests/Inquiry.Benchmarks.SqlServer.Tests/Inquiry.Benchmarks.SqlServer.Tests.csproj -c Release --no-restore
+            dotnet test tests/Inquiry.Benchmarks.SqlServer.Tests/Inquiry.Benchmarks.SqlServer.Tests.csproj -c Release -f net10.0 --no-build --logger "trx;LogFileName=SqlServer-collection-net10.0.trx" --results-directory test-results || status=1
+            dotnet test tests/Inquiry.Benchmarks.SqlServer.Tests/Inquiry.Benchmarks.SqlServer.Tests.csproj -c Release -f net11.0 --no-build --logger "trx;LogFileName=SqlServer-collection-net11.0.trx" --results-directory test-results || status=1
+          fi
           exit "$status"
       - name: Upload integration test results
         if: always()
@@ -69,3 +76,5 @@ jobs:
         with:
           name: scheduled-integration-${{ matrix.provider }}
           path: test-results/
+          if-no-files-found: error
+          retention-days: 7

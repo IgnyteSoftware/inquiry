@@ -113,16 +113,16 @@ Northwind stores.
 [#171](https://github.com/IgnyteSoftware/inquiry/issues/171) is closed: two consecutive full CI runs
 were green on every required check, including every PostgreSQL, MySQL, MariaDB, SQL Server, and Oracle
 integration leg of the matrix at that time (15 legs across net8.0, net9.0 and net10.0). The current
-matrix is described below. Docker-gated suites skip locally (not in CI) when Docker is unavailable.
+matrix is described below. Docker-gated suites skip locally (not in scheduled or release CI) when Docker is unavailable.
 
 The normal CI workflow runs on pull requests targeting `main`, and on merge-queue events:
-**build-and-unit** (generator, runtime, and SQLite suites — no Docker), **aot-smoke** (publishes and
-runs the NativeAOT smoke app), an **integration** matrix (PostgreSQL, MySQL, MariaDB, SQL Server,
-Oracle × net10.0/net11.0 via Testcontainers — 5 provider legs covering both TFMs), **package-producer**,
+**build-and-unit** (full-solution build plus generator, runtime, SQLite, Aspire, ReleaseTools, and contract
+suites — no Docker), **aot-smoke** (publishes and runs the NativeAOT smoke app), **package-producer**,
 the independent **package-verifier**, and **docs** (strict DocFX build and local-link check). The
 optional **package-provenance** job attests the package bundle only in trusted contexts, never for fork
-pull requests. The `ci-required-v1` aggregator runs even after failures and
-fails unless all required jobs and matrix legs succeed. Direct merging has been retired; repository
-rulesets protect `main` with this context and the review requirements documented under
-[#89](https://github.com/IgnyteSoftware/inquiry/issues/89). A separate **scheduled weekly workflow**
-(`scheduled.yml`) repeats the full provider × net10.0/net11.0 matrix every Monday.
+pull requests. The `ci-required-v1` aggregator runs even after failures and fails unless all required jobs
+succeed. Direct merging has been retired; repository rulesets protect `main` with this context and the review
+requirements documented under [#89](https://github.com/IgnyteSoftware/inquiry/issues/89). The full live
+database integration matrix (PostgreSQL, MySQL, MariaDB, SQL Server, and Oracle × net10.0/net11.0 via
+Testcontainers — 5 provider legs covering both TFMs) runs on a fixed daily schedule (06:00 UTC) and manual
+dispatch in `scheduled.yml`, and gates tagged releases via `release.yml`.

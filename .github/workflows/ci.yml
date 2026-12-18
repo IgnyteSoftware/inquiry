@@ -20,8 +20,6 @@ jobs:
   build-and-unit:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 20
-    outputs:
-      integration-bins-artifact-id: ${{ steps.upload-integration-bins.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
@@ -53,22 +51,6 @@ jobs:
           dotnet test tests/Inquiry.Sqlite.Tests/Inquiry.Sqlite.Tests.csproj -c Release --no-build --logger "trx;LogFilePrefix=sqlite" --results-directory test-results
           dotnet test tests/Inquiry.Aspire.Tests/Inquiry.Aspire.Tests.csproj -c Release --no-build --logger "trx;LogFilePrefix=aspire" --results-directory test-results
           dotnet test tests/Inquiry.Benchmarks.SelectedStrategy.Tests/Inquiry.Benchmarks.SelectedStrategy.Tests.csproj -c Release --no-build --logger "trx;LogFilePrefix=selected-strategy" --results-directory test-results
-      - name: Package compiled integration test suites
-        run: |
-          mkdir -p integration-bins
-          for provider in PostgreSql MySql MariaDb Oracle; do
-            tar --zstd -cf "integration-bins/$provider.tar.zst" "tests/Inquiry.$provider.Tests/bin/Release"
-          done
-          tar --zstd -cf integration-bins/SqlServer.tar.zst tests/Inquiry.SqlServer.Tests/bin/Release tests/Inquiry.Benchmarks.SqlServer.Tests/bin/Release
-      - name: Upload compiled integration test suites
-        id: upload-integration-bins
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: integration-bins-${{ github.sha }}-${{ github.run_attempt }}
-          path: integration-bins/
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 7
       - name: Upload unit test results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
@@ -102,70 +84,6 @@ jobs:
           out=$(./aot-out/Inquiry.AotSmoke)
           echo "$out"
           echo "$out" | grep -q "AOT-SMOKE-OK"
-
-  integration:
-    needs: [build-and-unit]
-    runs-on: blacksmith-2vcpu-ubuntu-2404
-    timeout-minutes: 40
-    env:
-      INQUIRY_REQUIRE_DOCKER: 1
-      # Ephemeral runners need no resource reaper, and ryuk's Docker Hub pull is the
-      # matrix's only registry-1.docker.io dependency — a recurring source of flaky legs.
-      TESTCONTAINERS_RYUK_DISABLED: true
-    strategy:
-      fail-fast: false
-      matrix:
-        provider: [PostgreSql, MySql, MariaDb, SqlServer, Oracle]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          global-json-file: global.json
-          dotnet-version: |
-            10.0.x
-            11.0.x
-      - name: Download compiled integration test suites
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
-        with:
-          artifact-ids: ${{ needs.build-and-unit.outputs.integration-bins-artifact-id }}
-          path: integration-bins
-          merge-multiple: true
-      - name: Build pinned SQL Server full-text image
-        if: matrix.provider == 'SqlServer'
-        run: |
-          fts_hash="$(sha256sum tests/Inquiry.SqlServer.Tests/Fixtures/SqlServerFts.Dockerfile | awk '{print $1}')"
-          cached_hash="$(docker image inspect --format '{{index .Config.Labels "inquiry.fts.dockerfile.sha256"}}' inquiry-sqlserver-fts:2022-cu14 2>/dev/null || true)"
-          if [ "$cached_hash" != "$fts_hash" ]; then
-            docker build --file tests/Inquiry.SqlServer.Tests/Fixtures/SqlServerFts.Dockerfile --label "inquiry.fts.dockerfile.sha256=$fts_hash" --tag inquiry-sqlserver-fts:2022-cu14 .
-          fi
-      - name: Preflight SQL Server image runtime user
-        if: matrix.provider == 'SqlServer'
-        run: |
-          uid="$(docker run --rm --entrypoint /usr/bin/id inquiry-sqlserver-fts:2022-cu14 -u)"
-          test -n "$uid"
-          test "$uid" != "0"
-          echo "SQL Server image runtime UID: $uid"
-      - name: Integration tests (${{ matrix.provider }} on net10.0 and net11.0)
-        env:
-          INQUIRY_SQLSERVER_IMAGE: ${{ matrix.provider == 'SqlServer' && 'inquiry-sqlserver-fts:2022-cu14' || '' }}
-        run: |
-          tar --zstd -xf "integration-bins/${{ matrix.provider }}.tar.zst"
-          status=0
-          dotnet test "tests/Inquiry.${{ matrix.provider }}.Tests/bin/Release/net10.0/Inquiry.${{ matrix.provider }}.Tests.dll" --logger "trx;LogFileName=${{ matrix.provider }}-net10.0.trx" --results-directory test-results || status=1
-          dotnet test "tests/Inquiry.${{ matrix.provider }}.Tests/bin/Release/net11.0/Inquiry.${{ matrix.provider }}.Tests.dll" --logger "trx;LogFileName=${{ matrix.provider }}-net11.0.trx" --results-directory test-results || status=1
-          if [ "${{ matrix.provider }}" = "SqlServer" ]; then
-            dotnet test tests/Inquiry.Benchmarks.SqlServer.Tests/bin/Release/net10.0/Inquiry.Benchmarks.SqlServer.Tests.dll --logger "trx;LogFileName=SqlServer-collection-net10.0.trx" --results-directory test-results || status=1
-            dotnet test tests/Inquiry.Benchmarks.SqlServer.Tests/bin/Release/net11.0/Inquiry.Benchmarks.SqlServer.Tests.dll --logger "trx;LogFileName=SqlServer-collection-net11.0.trx" --results-directory test-results || status=1
-          fi
-          exit "$status"
-      - name: Upload integration test results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: integration-test-results-${{ matrix.provider }}
-          path: test-results/
-          if-no-files-found: error
-          retention-days: 7
 
   package-producer:
     runs-on: blacksmith-2vcpu-ubuntu-2404
@@ -345,7 +263,7 @@ jobs:
   ci-required-v1:
     name: ci-required-v1
     if: always()
-    needs: [build-and-unit, aot-smoke, integration, package-producer, package-verifier, docs]
+    needs: [build-and-unit, aot-smoke, package-producer, package-verifier, docs]
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
     steps:
@@ -353,14 +271,12 @@ jobs:
         env:
           BUILD_AND_UNIT_RESULT: ${{ needs.build-and-unit.result }}
           AOT_SMOKE_RESULT: ${{ needs.aot-smoke.result }}
-          INTEGRATION_RESULT: ${{ needs.integration.result }}
           PACKAGE_PRODUCER_RESULT: ${{ needs.package-producer.result }}
           PACKAGE_VERIFIER_RESULT: ${{ needs.package-verifier.result }}
           DOCS_RESULT: ${{ needs.docs.result }}
         run: |
           test "$BUILD_AND_UNIT_RESULT" = success
           test "$AOT_SMOKE_RESULT" = success
-          test "$INTEGRATION_RESULT" = success
           test "$PACKAGE_PRODUCER_RESULT" = success
           test "$PACKAGE_VERIFIER_RESULT" = success
           test "$DOCS_RESULT" = success

@@ -91,11 +91,10 @@ agent attribution trailer: the configured git user is the only author.
 runs for pull requests into `main`, merge-queue `merge_group` events, release workflow calls,
 and manual dispatches that verify the combined `main` commit before tagging:
 
-- a **build-and-unit** job — the generator, runtime, and SQLite suites (no Docker);
+- a **build-and-unit** job — builds the entire solution (including all database integration test projects) with analyzers and `--warnaserror`, then runs the generator, runtime, SQLite, Aspire, ReleaseTools, and contract suites (no Docker);
 - an **aot-smoke** job — publishes the `Inquiry.AotSmoke` sample as a native binary and executes it,
   verifying the NativeAOT story end-to-end;
-- an **integration** job — a matrix of **PostgreSQL, MySQL, MariaDB, SQL Server, and Oracle** live suites (5 provider legs),
-  each building once and running both **net10.0** and **net11.0** against Testcontainers; and
+- **package-producer** and **package-verifier** jobs — pack all NuGet packages from a clean detached worktree and verify them through clean-room consumers (including NativeAOT and SchemaEvolution); and
 - a **docs** job — builds the DocFX site with `--warningsAsErrors` and checks every local link. It runs on
   every pull request, so changes to shared MSBuild props and targets are covered too.
 
@@ -112,10 +111,11 @@ attests it without checking out or running repository code. The package jobs tha
 code get read-only permissions in every context. A skipped provenance job does not affect
 `ci-required-v1`; the release workflow attests the published packages separately and fails closed.
 
-A separate **scheduled weekly workflow**
+A separate **scheduled daily integration workflow**
 ([`scheduled.yml`](https://github.com/IgnyteSoftware/inquiry/blob/main/.github/workflows/scheduled.yml))
-runs every Monday and repeats the full two-TFM integration matrix, re-verifying every provider against
-current container images.
+runs daily at 06:00 UTC (plus manual dispatch and `workflow_call` from `release.yml` to gate tagged releases)
+and executes the full five-provider (**PostgreSQL, MySQL, MariaDB, SQL Server, and Oracle**) × two-TFM
+(**net10.0** and **net11.0**) live database integration matrix against Testcontainers.
 
 **Benchmarks are internal tools.** They do not run in CI, no results are committed, and nothing gates a
 change or a release on them. Run them on a development machine to compare approaches or to investigate a
