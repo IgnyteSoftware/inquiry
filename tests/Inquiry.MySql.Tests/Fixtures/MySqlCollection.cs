@@ -1,3 +1,7 @@
+[assembly: Xunit.TestFramework(
+    "Inquiry.IntegrationTesting.Xunit.ParallelCollectionTestFramework",
+    "Inquiry.MySql.Tests")]
+
 namespace Inquiry.MySql.Tests.Fixtures;
 
 [CollectionDefinition(Name)]

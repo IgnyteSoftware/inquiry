@@ -7,10 +7,18 @@ namespace Inquiry.ReleaseTools.Tests;
 
 public sealed class PackageAdversarialTests
 {
-    private static readonly Lazy<PackageFixture> _fixture = new(() => CreateFixture("Ignyte.Inquiry", "src/Inquiry/Inquiry.csproj"));
-    private static readonly Lazy<PackageFixture> _aspireFixture = new(() => CreateFixture("Ignyte.Inquiry.Aspire", "src/Inquiry.Aspire/Inquiry.Aspire.csproj"));
-    private static readonly Lazy<PackageFixture> _providerFixture = new(() => CreateFixture("Ignyte.Inquiry.Sqlite", "src/Inquiry.Sqlite/Inquiry.Sqlite.csproj"));
-    private static readonly Lazy<PackageFixture> _sqlServerFixture = new(() => CreateFixture("Ignyte.Inquiry.SqlServer", "src/Inquiry.SqlServer/Inquiry.SqlServer.csproj"));
+    private static readonly (string PackageId, string Project)[] _stableFixtureSpecs =
+    [
+        ("Ignyte.Inquiry", "src/Inquiry/Inquiry.csproj"),
+        ("Ignyte.Inquiry.Aspire", "src/Inquiry.Aspire/Inquiry.Aspire.csproj"),
+        ("Ignyte.Inquiry.Sqlite", "src/Inquiry.Sqlite/Inquiry.Sqlite.csproj"),
+        ("Ignyte.Inquiry.SqlServer", "src/Inquiry.SqlServer/Inquiry.SqlServer.csproj"),
+    ];
+    private static readonly Lazy<Dictionary<string, PackageFixture>> _stableFixtures = new(CreateStableFixtures);
+    private static readonly Lazy<PackageFixture> _fixture = new(() => _stableFixtures.Value["Ignyte.Inquiry"]);
+    private static readonly Lazy<PackageFixture> _aspireFixture = new(() => _stableFixtures.Value["Ignyte.Inquiry.Aspire"]);
+    private static readonly Lazy<PackageFixture> _providerFixture = new(() => _stableFixtures.Value["Ignyte.Inquiry.Sqlite"]);
+    private static readonly Lazy<PackageFixture> _sqlServerFixture = new(() => _stableFixtures.Value["Ignyte.Inquiry.SqlServer"]);
     private static readonly Lazy<PackageFixture> _testingPreviewFixture = new(() => CreateFixture("Ignyte.Inquiry.Testing", "src/Inquiry.Testing/Inquiry.Testing.csproj", "1.0.0-preview.1"));
 
     [Theory]
@@ -271,6 +279,83 @@ public sealed class PackageAdversarialTests
         }
     }
 
+    private static Dictionary<string, PackageFixture> CreateStableFixtures()
+    {
+        const string version = "1.0.0";
+        var root = RepositoryFixture.Root;
+        var commit = Run(root, "git", "rev-parse", "HEAD").Trim();
+        var inputPaths = new List<string> { "Directory.Build.props", "Directory.Build.targets", "Directory.Packages.props", "README.md", "icon.png" };
+        foreach (var (_, project) in _stableFixtureSpecs)
+        {
+            inputPaths.Add(project);
+            var assetsFile = Path.Combine(Path.GetDirectoryName(project)!, "obj", "project.assets.json");
+            if (File.Exists(Path.Combine(root, assetsFile)))
+            {
+                inputPaths.Add(assetsFile);
+            }
+        }
+
+        var stampHash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            Encoding.UTF8.GetBytes(string.Join('|', inputPaths.Select(path => $"{path}:{File.GetLastWriteTimeUtc(Path.Combine(root, path)).Ticks}"))))).ToLowerInvariant()[..16];
+        var output = Path.Combine(Path.GetTempPath(), "inquiry-release-tools-fixture", "stable-" + version + "-" + commit + "-" + stampHash);
+        using var fixtureLock = new Mutex(false, "Inquiry.ReleaseTools.PackageFixture.stable." + version + "." + commit + "." + stampHash);
+        Assert.True(fixtureLock.WaitOne(TimeSpan.FromMinutes(3)), "Timed out waiting for the shared package fixture.");
+        try
+        {
+            var allPresent = _stableFixtureSpecs.All(spec =>
+                File.Exists(Path.Combine(output, $"{spec.PackageId}.{version}.nupkg"))
+                && File.Exists(Path.Combine(output, $"{spec.PackageId}.{version}.snupkg")));
+            if (!allPresent)
+            {
+                if (Directory.Exists(output))
+                {
+                    Directory.Delete(output, recursive: true);
+                }
+                Directory.CreateDirectory(output);
+
+                var batchDir = Directory.CreateTempSubdirectory("inquiry-pack-batch-");
+                try
+                {
+                    var batchProj = Path.Combine(batchDir.FullName, "pack.proj");
+                    var items = string.Join(
+                        "\n",
+                        _stableFixtureSpecs.Select(spec =>
+                            $"    <PackProject Include=\"{System.Security.SecurityElement.Escape(Path.Combine(root, spec.Project))}\" />"));
+                    File.WriteAllText(batchProj, $"""
+                        <Project>
+                          <ItemGroup>
+                        {items}
+                          </ItemGroup>
+                          <Target Name="PackAll">
+                            <MSBuild Projects="@(PackProject)"
+                                     Targets="Pack"
+                                     BuildInParallel="true"
+                                     Properties="Configuration=Release;PackageOutputPath={System.Security.SecurityElement.Escape(output)};ContinuousIntegrationBuild=true;MinVerVersionOverride={version};RepositoryCommit={commit};RepositoryBranch=refs/heads/main;NoRestore=true;RunAnalyzers=false" />
+                          </Target>
+                        </Project>
+                        """);
+                    _ = Run(root, "dotnet", "msbuild", batchProj, "-nologo", "-m", "-nr:false", "--disable-build-servers", "-t:PackAll");
+                }
+                finally
+                {
+                    batchDir.Delete(recursive: true);
+                }
+            }
+        }
+        finally
+        {
+            fixtureLock.ReleaseMutex();
+        }
+
+        return _stableFixtureSpecs.ToDictionary(
+            spec => spec.PackageId,
+            spec => new PackageFixture(
+                Path.Combine(output, $"{spec.PackageId}.{version}.nupkg"),
+                Path.Combine(output, $"{spec.PackageId}.{version}.snupkg"),
+                commit),
+            StringComparer.Ordinal);
+    }
+
     private static PackageFixture CreateFixture(string packageId, string project, string version = "1.0.0")
     {
         var root = RepositoryFixture.Root;
@@ -302,8 +387,8 @@ public sealed class PackageAdversarialTests
                 // RepositoryBranch is pinned so the fixture verifies positively from any local
                 // checkout — the manifest requires refs/heads/main in the nuspec.
                 _ = Run(root, "dotnet", "pack", project, "--configuration", "Release", "--output", output,
-                    "--no-restore", "--disable-build-servers", "-m:1", "-p:ContinuousIntegrationBuild=true",
-                    $"-p:MinVerVersionOverride={version}", $"-p:RepositoryCommit={commit}",
+                    "--no-restore", "--disable-build-servers", "-m", "-nr:false", "-p:ContinuousIntegrationBuild=true",
+                    "-p:RunAnalyzers=false", $"-p:MinVerVersionOverride={version}", $"-p:RepositoryCommit={commit}",
                     "-p:RepositoryBranch=refs/heads/main");
             }
         }

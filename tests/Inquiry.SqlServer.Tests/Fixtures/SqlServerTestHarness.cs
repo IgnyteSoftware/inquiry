@@ -16,6 +16,8 @@ namespace Inquiry.SqlServer.Tests.Fixtures;
 /// </summary>
 internal sealed class SqlServerTestHarness : IAsyncDisposable
 {
+    internal static string? TmpDataDirectory { get; set; }
+
     private readonly string _adminConnectionString;
     private readonly string _databaseName;
 
@@ -49,22 +51,39 @@ internal sealed class SqlServerTestHarness : IAsyncDisposable
         var databaseName = prefix + "_" + Guid.NewGuid().ToString("N");
         var wasCreated = false;
 
+        var connectionString = new SqlConnectionStringBuilder(adminConnectionString)
+        {
+            InitialCatalog = databaseName,
+        }.ToString();
+
         try
         {
             await using (var admin = new SqlConnection(adminConnectionString))
             {
                 await admin.OpenAsync();
-                await using var cmd = admin.CreateCommand();
-                cmd.CommandText = $"CREATE DATABASE [{databaseName.Replace("]", "]]", StringComparison.Ordinal)}];";
-                await cmd.ExecuteNonQueryAsync();
+                var quotedName = databaseName.Replace("]", "]]", StringComparison.Ordinal);
+                var tmpDataDir = TmpDataDirectory;
+                await using (var cmd = admin.CreateCommand())
+                {
+                    if (!string.IsNullOrEmpty(tmpDataDir))
+                    {
+                        var literalName = databaseName.Replace("'", "''", StringComparison.Ordinal);
+                        cmd.CommandText =
+                            $"CREATE DATABASE [{quotedName}] " +
+                            $"ON (NAME = N'{literalName}', FILENAME = N'{tmpDataDir}/{literalName}.mdf') " +
+                            $"LOG ON (NAME = N'{literalName}_log', FILENAME = N'{tmpDataDir}/{literalName}_log.ldf');";
+                    }
+                    else
+                    {
+                        cmd.CommandText = $"CREATE DATABASE [{quotedName}];";
+                    }
+
+                    await cmd.ExecuteNonQueryAsync();
+                }
+
                 wasCreated = true;
                 databaseCreated?.Invoke(databaseName);
             }
-
-            var connectionString = new SqlConnectionStringBuilder(adminConnectionString)
-            {
-                InitialCatalog = databaseName,
-            }.ToString();
 
             await using (var db = new SqlConnection(connectionString))
             {
@@ -99,7 +118,7 @@ internal sealed class SqlServerTestHarness : IAsyncDisposable
         }
         catch (Exception setupException) when (wasCreated)
         {
-            SqlConnection.ClearAllPools();
+            ClearDatabasePool(connectionString);
             try
             {
                 await DropDatabaseAsync(adminConnectionString, databaseName);
@@ -129,7 +148,7 @@ internal sealed class SqlServerTestHarness : IAsyncDisposable
         }
 
         // Force-close pooled connections so DROP DATABASE doesn't fail with "database in use".
-        SqlConnection.ClearAllPools();
+        ClearDatabasePool(ConnectionString);
 
         try
         {
@@ -151,6 +170,12 @@ internal sealed class SqlServerTestHarness : IAsyncDisposable
         {
             ExceptionDispatchInfo.Throw(serviceFailure);
         }
+    }
+
+    private static void ClearDatabasePool(string connectionString)
+    {
+        using var pooled = new SqlConnection(connectionString);
+        SqlConnection.ClearPool(pooled);
     }
 
     private static async Task DropDatabaseAsync(string adminConnectionString, string databaseName)

@@ -1,3 +1,7 @@
+[assembly: Xunit.TestFramework(
+    "Inquiry.IntegrationTesting.Xunit.ParallelCollectionTestFramework",
+    "Inquiry.PostgreSql.Tests")]
+
 namespace Inquiry.PostgreSql.Tests.Fixtures;
 
 [CollectionDefinition(Name)]

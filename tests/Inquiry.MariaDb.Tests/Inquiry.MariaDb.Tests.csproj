@@ -47,6 +47,7 @@
     <Compile Include="..\Shared\RowLockRegressionScenarios.cs" Link="Shared\RowLockRegressionScenarios.cs" />
     <Compile Include="..\Shared\RowLockRegressionPagedScenarios.cs" Link="Shared\RowLockRegressionPagedScenarios.cs" />
     <Compile Include="..\Shared\RowLockRegressionDistinctScenarios.cs" Link="Shared\RowLockRegressionDistinctScenarios.cs" />
+    <Compile Include="..\Shared\ParallelCollectionTestFramework.cs" Link="Shared\ParallelCollectionTestFramework.cs" />
   </ItemGroup>
 
   <ItemGroup>

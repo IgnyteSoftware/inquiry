@@ -47,6 +47,11 @@ internal sealed class PostgreSqlTestHarness : IAsyncDisposable
         var databaseName = prefix + "_" + Guid.NewGuid().ToString("N");
         var wasCreated = false;
 
+        var connectionString = new NpgsqlConnectionStringBuilder(adminConnectionString)
+        {
+            Database = databaseName,
+        }.ToString();
+
         try
         {
             await using (var admin = new NpgsqlConnection(adminConnectionString))
@@ -59,11 +64,6 @@ internal sealed class PostgreSqlTestHarness : IAsyncDisposable
                 await cmd.ExecuteNonQueryAsync();
                 wasCreated = true;
             }
-
-            var connectionString = new NpgsqlConnectionStringBuilder(adminConnectionString)
-            {
-                Database = databaseName,
-            }.ToString();
 
             await using (var db = new NpgsqlConnection(connectionString))
             {
@@ -91,7 +91,7 @@ internal sealed class PostgreSqlTestHarness : IAsyncDisposable
         }
         catch (Exception setupException) when (wasCreated)
         {
-            NpgsqlConnection.ClearAllPools();
+            ClearDatabasePool(connectionString);
             try
             {
                 await DropDatabaseAsync(adminConnectionString, databaseName);
@@ -121,7 +121,7 @@ internal sealed class PostgreSqlTestHarness : IAsyncDisposable
         }
 
         // Force-close pooled connections so DROP DATABASE doesn't fail with "database in use".
-        NpgsqlConnection.ClearAllPools();
+        ClearDatabasePool(ConnectionString);
 
         try
         {
@@ -143,6 +143,12 @@ internal sealed class PostgreSqlTestHarness : IAsyncDisposable
         {
             ExceptionDispatchInfo.Throw(serviceFailure);
         }
+    }
+
+    private static void ClearDatabasePool(string connectionString)
+    {
+        using var pooled = new NpgsqlConnection(connectionString);
+        NpgsqlConnection.ClearPool(pooled);
     }
 
     private static async Task DropDatabaseAsync(string adminConnectionString, string databaseName)

@@ -2691,76 +2691,74 @@ public sealed partial class InquiryGeneratorTests
                 parseOptions));
         }
 
-        var compilationOptions = new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable);
+        var compilation = _baseCompilation.AddSyntaxTrees(trees);
 
         // Off-by-default diagnostics (e.g. the INQ061 DDL lint) are suppressed unless a consumer opts in
         // via .editorconfig; mirror that opt-in here so a lint test can assert the diagnostic surfaces.
-        if (enableDiagnostics is { Length: > 0 } || unsupportedOperationSeverity is not null ||
-            additionalDiagnosticOptions is { Count: > 0 })
+        var hasCustomDiagnosticOptions = enableDiagnostics is { Length: > 0 }
+            || unsupportedOperationSeverity is not null
+            || additionalDiagnosticOptions is { Count: > 0 };
+        if (hasCustomDiagnosticOptions || syntaxTreeOptionsProvider is not null)
         {
-            // Diagnostic IDs are case-insensitive; de-dupe so a caller passing the same id twice (in any
-            // casing) doesn't throw from the dictionary build.
-            var diagnosticOptions = enableDiagnostics is { Length: > 0 }
-                ? enableDiagnostics
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToDictionary(static id => id, static _ => ReportDiagnostic.Info, StringComparer.OrdinalIgnoreCase)
-                : new Dictionary<string, ReportDiagnostic>(StringComparer.OrdinalIgnoreCase);
-            if (unsupportedOperationSeverity is { } severity)
+            var compilationOptions = _defaultCompilationOptions;
+            if (hasCustomDiagnosticOptions)
             {
-                diagnosticOptions["INQ039"] = severity;
-            }
-            if (additionalDiagnosticOptions is not null)
-            {
-                foreach (var (diagnosticId, action) in additionalDiagnosticOptions)
+                // Diagnostic IDs are case-insensitive; de-dupe so a caller passing the same id twice (in any
+                // casing) doesn't throw from the dictionary build.
+                var diagnosticOptions = enableDiagnostics is { Length: > 0 }
+                    ? enableDiagnostics
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToDictionary(static id => id, static _ => ReportDiagnostic.Info, StringComparer.OrdinalIgnoreCase)
+                    : new Dictionary<string, ReportDiagnostic>(StringComparer.OrdinalIgnoreCase);
+                if (unsupportedOperationSeverity is { } severity)
                 {
-                    diagnosticOptions[diagnosticId] = action;
+                    diagnosticOptions["INQ039"] = severity;
                 }
+                if (additionalDiagnosticOptions is not null)
+                {
+                    foreach (var (diagnosticId, action) in additionalDiagnosticOptions)
+                    {
+                        diagnosticOptions[diagnosticId] = action;
+                    }
+                }
+                compilationOptions = compilationOptions.WithSpecificDiagnosticOptions(diagnosticOptions);
             }
-            compilationOptions = compilationOptions.WithSpecificDiagnosticOptions(
-                diagnosticOptions);
-        }
-        if (syntaxTreeOptionsProvider is not null)
-        {
-            compilationOptions = compilationOptions.WithSyntaxTreeOptionsProvider(syntaxTreeOptionsProvider);
+            if (syntaxTreeOptionsProvider is not null)
+            {
+                compilationOptions = compilationOptions.WithSyntaxTreeOptionsProvider(syntaxTreeOptionsProvider);
+            }
+            compilation = compilation.WithOptions(compilationOptions);
         }
 
-        var references = GetReferences();
         if (referencedAssemblySource is not null)
         {
             // Entities that another assembly declares reach the generator as metadata, not as source.
-            references.Add(CSharpCompilation.Create(
-                "InquiryGeneratorReferencedTests",
-                [CSharpSyntaxTree.ParseText(referencedAssemblySource, parseOptions)],
-                GetReferences(),
-                new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable))
-                .ToMetadataReference());
+            compilation = compilation.AddReferences(
+                _baseReferencedCompilation
+                    .AddSyntaxTrees(CSharpSyntaxTree.ParseText(referencedAssemblySource, parseOptions))
+                    .ToMetadataReference());
         }
-
-        var compilation = CSharpCompilation.Create(
-            "InquiryGeneratorConsumerTests",
-            trees,
-            references,
-            compilationOptions);
 
         // Each provider's analyzer ships a self-contained generator; drive all three to mirror a
         // real consumer that has referenced multiple provider packages. Each generator runs the
         // same arbitration logic and at most one of them emits (the one whose dialect matches).
-        var generators = new List<Microsoft.CodeAnalysis.ISourceGenerator>
+        IReadOnlyList<Microsoft.CodeAnalysis.ISourceGenerator> generators;
+        if (!includeFallbackGenerator && !includeNoGridGenerator)
         {
-            new global::Inquiry.Sqlite.Analyzer.InquirySqliteGenerator().AsSourceGenerator(),
-            new global::Inquiry.SqlServer.Analyzer.InquirySqlServerGenerator().AsSourceGenerator(),
-            new global::Inquiry.PostgreSql.Analyzer.InquiryPostgreSqlGenerator().AsSourceGenerator(),
-            new global::Inquiry.MySql.Analyzer.InquiryMySqlGenerator().AsSourceGenerator(),
-            new global::Inquiry.MariaDb.Analyzer.InquiryMariaDbGenerator().AsSourceGenerator(),
-            new global::Inquiry.Oracle.Analyzer.InquiryOracleGenerator().AsSourceGenerator(),
-        };
-        if (includeFallbackGenerator)
-        {
-            generators.Add(new FallbackInquiryGenerator().AsSourceGenerator());
+            generators = _defaultGenerators;
         }
-        if (includeNoGridGenerator)
+        else
         {
-            generators.Add(new NoGridInquiryGenerator().AsSourceGenerator());
+            var list = new List<Microsoft.CodeAnalysis.ISourceGenerator>(_defaultGenerators);
+            if (includeFallbackGenerator)
+            {
+                list.Add(new FallbackInquiryGenerator().AsSourceGenerator());
+            }
+            if (includeNoGridGenerator)
+            {
+                list.Add(new NoGridInquiryGenerator().AsSourceGenerator());
+            }
+            generators = list;
         }
         GeneratorDriver driver = CSharpGeneratorDriver.Create(generators, parseOptions: parseOptions);
         driver = driver.RunGeneratorsAndUpdateCompilation(compilation, out var outputCompilation, out var generatorDiagnostics);
@@ -2768,7 +2766,39 @@ public sealed partial class InquiryGeneratorTests
         return new GeneratorTestResult(outputCompilation, generatorDiagnostics, driver.GetRunResult());
     }
 
-    private static List<MetadataReference> GetReferences()
+    private static readonly CSharpCompilationOptions _defaultCompilationOptions =
+        new(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable);
+
+    private static readonly ImmutableArray<MetadataReference> _cachedReferences = CreateBaseReferences();
+
+    private static readonly CSharpCompilation _baseCompilation = CreateBaseCompilation("InquiryGeneratorConsumerTests");
+
+    private static readonly CSharpCompilation _baseReferencedCompilation = CreateBaseCompilation("InquiryGeneratorReferencedTests");
+
+    private static readonly ImmutableArray<Microsoft.CodeAnalysis.ISourceGenerator> _defaultGenerators =
+    [
+        new global::Inquiry.Sqlite.Analyzer.InquirySqliteGenerator().AsSourceGenerator(),
+        new global::Inquiry.SqlServer.Analyzer.InquirySqlServerGenerator().AsSourceGenerator(),
+        new global::Inquiry.PostgreSql.Analyzer.InquiryPostgreSqlGenerator().AsSourceGenerator(),
+        new global::Inquiry.MySql.Analyzer.InquiryMySqlGenerator().AsSourceGenerator(),
+        new global::Inquiry.MariaDb.Analyzer.InquiryMariaDbGenerator().AsSourceGenerator(),
+        new global::Inquiry.Oracle.Analyzer.InquiryOracleGenerator().AsSourceGenerator(),
+    ];
+
+    private static CSharpCompilation CreateBaseCompilation(string assemblyName)
+    {
+        var compilation = CSharpCompilation.Create(
+            assemblyName,
+            syntaxTrees: [],
+            references: _cachedReferences,
+            options: _defaultCompilationOptions);
+        _ = compilation.GetTypeByMetadataName("Inquiry.Entities.InquiryTableAttribute");
+        return compilation;
+    }
+
+    private static List<MetadataReference> GetReferences() => [.. _cachedReferences];
+
+    private static ImmutableArray<MetadataReference> CreateBaseReferences()
     {
         var references = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))
             ?.Split(Path.PathSeparator)
@@ -2792,7 +2822,7 @@ public sealed partial class InquiryGeneratorTests
         references.Add(MetadataReference.CreateFromFile(typeof(global::Inquiry.MariaDb.DependencyInjection.MariaDbInquiryServiceCollectionExtensions).Assembly.Location));
         references.Add(MetadataReference.CreateFromFile(typeof(global::Inquiry.Oracle.DependencyInjection.OracleInquiryServiceCollectionExtensions).Assembly.Location));
 
-        return references;
+        return [.. references];
     }
 
     private sealed record GeneratorTestResult(

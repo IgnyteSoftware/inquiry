@@ -12,6 +12,27 @@ namespace Inquiry.Generators.Tests;
 /// </summary>
 public sealed class ResultColumnAnalyzerTests
 {
+    private static readonly ImmutableArray<MetadataReference> _references =
+    [
+        .. ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))!
+            .Split(Path.PathSeparator)
+            .Select(static path => (MetadataReference)MetadataReference.CreateFromFile(path)),
+        MetadataReference.CreateFromFile(typeof(global::Inquiry.IInquiry).Assembly.Location),
+    ];
+
+    private static readonly CSharpCompilation _baseCompilation = CreateBaseCompilation();
+
+    private static CSharpCompilation CreateBaseCompilation()
+    {
+        var compilation = CSharpCompilation.Create(
+            "ResultColumnAnalyzerTests",
+            syntaxTrees: [],
+            references: _references,
+            options: new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+        _ = compilation.GetTypeByMetadataName("Inquiry.IInquiry");
+        return compilation;
+    }
+
     private const string Types = """
         [InquiryAdHoc]
         public sealed class CheckInCounts
@@ -129,15 +150,8 @@ public sealed class ResultColumnAnalyzerTests
             }
             """;
 
-        var references = ((string?)AppContext.GetData("TRUSTED_PLATFORM_ASSEMBLIES"))!
-            .Split(Path.PathSeparator)
-            .Select(static path => (MetadataReference)MetadataReference.CreateFromFile(path))
-            .Append(MetadataReference.CreateFromFile(typeof(global::Inquiry.IInquiry).Assembly.Location));
-        var compilation = CSharpCompilation.Create(
-            "ResultColumnAnalyzerTests",
-            new[] { CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Latest)) },
-            references,
-            new CSharpCompilationOptions(OutputKind.DynamicallyLinkedLibrary, nullableContextOptions: NullableContextOptions.Enable));
+        var compilation = _baseCompilation.AddSyntaxTrees(
+            CSharpSyntaxTree.ParseText(source, new CSharpParseOptions(LanguageVersion.Latest)));
         Assert.Empty(compilation.GetDiagnostics().Where(static d => d.Severity == DiagnosticSeverity.Error));
 
         var withAnalyzers = compilation.WithAnalyzers(ImmutableArray.Create<DiagnosticAnalyzer>(new InquiryResultColumnAnalyzer()));

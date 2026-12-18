@@ -1,3 +1,7 @@
+[assembly: Xunit.TestFramework(
+    "Inquiry.IntegrationTesting.Xunit.ParallelCollectionTestFramework",
+    "Inquiry.SqlServer.Tests")]
+
 namespace Inquiry.SqlServer.Tests.Fixtures;
 
 [CollectionDefinition(Name)]

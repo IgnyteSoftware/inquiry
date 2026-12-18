@@ -3,13 +3,6 @@
   "requiredJobs": [
     { "job": "build-and-unit" },
     { "job": "aot-smoke" },
-    {
-      "job": "integration",
-      "matrix": {
-        "provider": [ "PostgreSql", "MySql", "MariaDb", "SqlServer", "Oracle" ],
-        "tfm": [ "net10.0", "net11.0" ]
-      }
-    },
     { "job": "package-producer" },
     { "job": "package-verifier" },
     { "job": "docs" }

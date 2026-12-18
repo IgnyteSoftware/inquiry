@@ -28,11 +28,16 @@ jobs:
           dotnet-version: |
             10.0.x
             11.0.x
+      - name: Cache NuGet packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-full-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
       - run: dotnet restore Inquiry.slnx
       - run: dotnet build Inquiry.slnx --configuration Release --no-restore --warnaserror
-      # The provider source generators load from the analyzer build output. Format runs after the build
-      # and in the same configuration, so it sees the generated code that some usings refer to.
-      - run: Configuration=Release dotnet format Inquiry.slnx --no-restore --verify-no-changes --severity error
+      # dotnet build above enforces code style and all analyzers (IDE*, CA*, Sonar) with warnings as errors.
+      # Format whitespace verifies indentation, spacing, and line endings without re-running analyzers.
+      - run: Configuration=Release dotnet format whitespace Inquiry.slnx --no-restore --verify-no-changes
       - name: Verify release and required-check manifests
         run: |
           dotnet run --project eng/Inquiry.ReleaseTools/Inquiry.ReleaseTools.csproj --configuration Release --no-build -- verify-manifest . eng/release-manifest.json
@@ -63,7 +68,12 @@ jobs:
       - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
-          dotnet-version: 10.0.x
+      - name: Cache NuGet packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-aot-smoke-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
+          restore-keys: nuget-full-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
       # Restore without -r: a global RID would apply to every referenced library and rewrite its lock file.
       - name: Restore AOT smoke app
         run: dotnet restore samples/Inquiry.AotSmoke/Inquiry.AotSmoke.csproj
@@ -74,54 +84,6 @@ jobs:
           out=$(./aot-out/Inquiry.AotSmoke)
           echo "$out"
           echo "$out" | grep -q "AOT-SMOKE-OK"
-
-  integration:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
-    timeout-minutes: 40
-    env:
-      INQUIRY_REQUIRE_DOCKER: 1
-      # Ephemeral runners need no resource reaper, and ryuk's Docker Hub pull is the
-      # matrix's only registry-1.docker.io dependency — a recurring source of flaky legs.
-      TESTCONTAINERS_RYUK_DISABLED: true
-    strategy:
-      fail-fast: false
-      matrix:
-        provider: [PostgreSql, MySql, MariaDb, SqlServer, Oracle]
-        tfm: [net10.0, net11.0]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
-        with:
-          global-json-file: global.json
-          dotnet-version: |
-            10.0.x
-            11.0.x
-      - name: Build pinned SQL Server full-text image
-        if: matrix.provider == 'SqlServer'
-        run: docker build --file tests/Inquiry.SqlServer.Tests/Fixtures/SqlServerFts.Dockerfile --tag inquiry-sqlserver-fts:2022-cu14 .
-      - name: Preflight SQL Server image runtime user
-        if: matrix.provider == 'SqlServer'
-        run: |
-          uid="$(docker run --rm --entrypoint /usr/bin/id inquiry-sqlserver-fts:2022-cu14 -u)"
-          test -n "$uid"
-          test "$uid" != "0"
-          echo "SQL Server image runtime UID: $uid"
-      - name: Integration tests (${{ matrix.provider }} on ${{ matrix.tfm }})
-        env:
-          INQUIRY_SQLSERVER_IMAGE: ${{ matrix.provider == 'SqlServer' && 'inquiry-sqlserver-fts:2022-cu14' || '' }}
-        run: |
-          dotnet test tests/Inquiry.${{ matrix.provider }}.Tests/Inquiry.${{ matrix.provider }}.Tests.csproj -c Release -f ${{ matrix.tfm }} --logger "trx;LogFileName=${{ matrix.provider }}-${{ matrix.tfm }}.trx" --results-directory test-results
-          if [ "${{ matrix.provider }}" = "SqlServer" ]; then
-            dotnet test tests/Inquiry.Benchmarks.SqlServer.Tests/Inquiry.Benchmarks.SqlServer.Tests.csproj -c Release -f ${{ matrix.tfm }} --logger "trx;LogFileName=SqlServer-collection-${{ matrix.tfm }}.trx" --results-directory test-results
-          fi
-      - name: Upload integration test results
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        with:
-          name: integration-test-results-${{ matrix.provider }}-${{ matrix.tfm }}
-          path: test-results/
-          if-no-files-found: error
-          retention-days: 7
 
   package-producer:
     runs-on: blacksmith-2vcpu-ubuntu-2404
@@ -142,6 +104,12 @@ jobs:
           dotnet-version: |
             10.0.x
             11.0.x
+      - name: Cache NuGet packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-package-producer-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
+          restore-keys: nuget-full-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
       - name: Pack and verify the exact manifest inventory
         shell: pwsh
         run: ./eng/pack-release.ps1 -OutputPath "$env:RUNNER_TEMP/package-contract" -Commit ((git rev-parse HEAD).Trim())
@@ -201,6 +169,12 @@ jobs:
           dotnet-version: |
             10.0.x
             11.0.x
+      - name: Cache NuGet packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-package-verifier-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
+          restore-keys: nuget-full-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
       - name: Verify the stored artifact archive digest
         env:
           ARTIFACT_ID: ${{ needs.package-producer.outputs.artifact-id }}
@@ -233,7 +207,10 @@ jobs:
           dotnet run --project eng/Inquiry.ReleaseTools/Inquiry.ReleaseTools.csproj --configuration Release -- verify-bundle . eng/release-manifest.json .artifacts/downloaded "$(git rev-parse HEAD)"
 
       - name: Provision NativeAOT toolchain
-        run: sudo apt-get update && sudo apt-get install -y clang zlib1g-dev
+        run: |
+          if ! { command -v clang >/dev/null 2>&1 || command -v gcc >/dev/null 2>&1; } || ! dpkg -s zlib1g-dev >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends clang zlib1g-dev
+          fi
       - name: Run clean consumers of the verified bundle
         shell: pwsh
         run: ./tests/Inquiry.PackageSmoke/run.ps1 -BundlePath .artifacts/downloaded -ResultsPath "$env:RUNNER_TEMP/package-consumers" -Commit ((git rev-parse HEAD).Trim())
@@ -255,8 +232,22 @@ jobs:
         with:
           global-json-file: global.json
           dotnet-version: 10.0.x
+      - name: Cache NuGet packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.nuget/packages
+          key: nuget-docs-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
+          restore-keys: nuget-full-linux-${{ hashFiles('Directory.Packages.props', '**/packages.lock.json') }}
+      - name: Cache DocFX
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.dotnet/tools
+          key: docfx-linux-2.78.5
       - name: Install DocFX
-        run: dotnet tool install --global docfx --version 2.78.5
+        run: |
+          if ! command -v docfx >/dev/null 2>&1 || ! docfx --version | grep -Eq '^2\.78\.5(\+|$)'; then
+            dotnet tool update --global docfx --version 2.78.5
+          fi
       - name: Build site with warnings as errors
         run: docfx docs/site/docfx.json --warningsAsErrors
       - name: Validate links
@@ -272,7 +263,7 @@ jobs:
   ci-required-v1:
     name: ci-required-v1
     if: always()
-    needs: [build-and-unit, aot-smoke, integration, package-producer, package-verifier, docs]
+    needs: [build-and-unit, aot-smoke, package-producer, package-verifier, docs]
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
     steps:
@@ -280,14 +271,12 @@ jobs:
         env:
           BUILD_AND_UNIT_RESULT: ${{ needs.build-and-unit.result }}
           AOT_SMOKE_RESULT: ${{ needs.aot-smoke.result }}
-          INTEGRATION_RESULT: ${{ needs.integration.result }}
           PACKAGE_PRODUCER_RESULT: ${{ needs.package-producer.result }}
           PACKAGE_VERIFIER_RESULT: ${{ needs.package-verifier.result }}
           DOCS_RESULT: ${{ needs.docs.result }}
         run: |
           test "$BUILD_AND_UNIT_RESULT" = success
           test "$AOT_SMOKE_RESULT" = success
-          test "$INTEGRATION_RESULT" = success
           test "$PACKAGE_PRODUCER_RESULT" = success
           test "$PACKAGE_VERIFIER_RESULT" = success
           test "$DOCS_RESULT" = success

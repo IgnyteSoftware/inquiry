@@ -70,8 +70,8 @@ foreach ($file in $files) {
     if ($record.Count -ne 1 -or $record[0].sha256 -cne $hash) { throw "Unverified release bytes: $($file.Name)." }
 }
 # Job dependencies supply these outcomes; never infer success from the absence of a failed check.
-if ($env:RELEASE_CORRECTNESS_RESULT -cne 'success' -or $env:RELEASE_SECURITY_RESULT -cne 'success') {
-    throw 'Exact-commit correctness and security jobs must both succeed.'
+if ($env:RELEASE_CORRECTNESS_RESULT -cne 'success' -or $env:RELEASE_INTEGRATION_RESULT -cne 'success' -or $env:RELEASE_SECURITY_RESULT -cne 'success') {
+    throw 'Exact-commit correctness, integration, and security jobs must all succeed.'
 }
 @{
     schemaVersion = 'inquiry-release-evidence-v1'
@@ -82,6 +82,7 @@ if ($env:RELEASE_CORRECTNESS_RESULT -cne 'success' -or $env:RELEASE_SECURITY_RES
     candidateArtifactId = $ArtifactId
     candidateArtifactDigest = $ArtifactDigest
     correctness = $env:RELEASE_CORRECTNESS_RESULT
+    integration = $env:RELEASE_INTEGRATION_RESULT
     securityWorkflowResult = $env:RELEASE_SECURITY_RESULT
     codeql = 'analysis-completed'
     dependencyAudit = 'passed'

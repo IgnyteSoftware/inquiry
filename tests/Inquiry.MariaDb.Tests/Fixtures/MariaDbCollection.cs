@@ -1,3 +1,7 @@
+[assembly: Xunit.TestFramework(
+    "Inquiry.IntegrationTesting.Xunit.ParallelCollectionTestFramework",
+    "Inquiry.MariaDb.Tests")]
+
 namespace Inquiry.MariaDb.Tests.Fixtures;
 
 [CollectionDefinition(Name)]

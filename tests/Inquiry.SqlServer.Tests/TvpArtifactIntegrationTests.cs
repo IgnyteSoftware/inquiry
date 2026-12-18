@@ -1,5 +1,6 @@
 using Inquiry.Entities;
 using Inquiry.Generated;
+using Inquiry.IntegrationTesting.Xunit;
 using Inquiry.SqlServer.Tests.Fixtures;
 using Inquiry.Stores;
 using Microsoft.Data.SqlClient;
@@ -23,6 +24,7 @@ public partial class TenantGadgetStore : InquiryStore<TenantGadget>
 }
 
 [Collection(SqlServerCollection.Name)]
+[ParallelTestCases]
 public sealed class TvpArtifactIntegrationTests
 {
     private const string GadgetTableDdl =
@@ -145,8 +147,7 @@ public sealed class TvpArtifactIntegrationTests
         }
         finally
         {
-            SqlConnection.ClearAllPools();
-            await ExecuteAsync(_fixture.AdminConnectionString, $"IF SUSER_ID(N'{login}') IS NOT NULL DROP LOGIN [{login}];");
+            await DropLoginAsync(_fixture.AdminConnectionString, login);
         }
     }
 
@@ -203,6 +204,27 @@ public sealed class TvpArtifactIntegrationTests
         var expectedArtifactCount = CountOccurrences(InquiryGeneratedSchema.ProviderArtifactsDdl, "CREATE TYPE");
         Assert.Equal(expectedArtifactCount, await CountRowsAsync(first.ConnectionString, "SELECT 1 FROM sys.table_types WHERE [name] LIKE N'Inquiry_Tvp_%'"));
         Assert.Equal(expectedArtifactCount, await CountRowsAsync(second.ConnectionString, "SELECT 1 FROM sys.table_types WHERE [name] LIKE N'Inquiry_Tvp_%'"));
+    }
+
+    private static async Task DropLoginAsync(string connectionString, string login)
+    {
+        var escaped = login.Replace("'", "''", StringComparison.Ordinal);
+        var bracketed = login.Replace("]", "]]", StringComparison.Ordinal);
+        var sql = $"IF SUSER_ID(N'{escaped}') IS NOT NULL DROP LOGIN [{bracketed}];";
+
+        const int maxAttempts = 50;
+        for (var attempt = 1; attempt <= maxAttempts; attempt++)
+        {
+            try
+            {
+                await ExecuteAsync(connectionString, sql);
+                return;
+            }
+            catch (SqlException ex) when (ex.Number == 15434 && attempt < maxAttempts)
+            {
+                await Task.Delay(100);
+            }
+        }
     }
 
     private static async Task ExecuteAsync(string connectionString, string sql)

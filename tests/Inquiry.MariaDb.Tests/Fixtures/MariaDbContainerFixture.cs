@@ -21,7 +21,8 @@ public sealed class MariaDbContainerFixture : IAsyncLifetime
             // MySqlBulkCopy ([InquiryBulkInsert]) streams rows via LOAD DATA LOCAL INFILE, which the
             // server rejects unless local_infile is enabled (switched on explicitly here).
             _container = new MariaDbBuilder("mariadb:11.4")
-                .WithCommand("--local-infile=1")
+                .WithCommand("--local-infile=1", "--innodb-flush-log-at-trx-commit=0", "--skip-log-bin")
+                .WithTmpfsMount("/var/lib/mysql")
                 .Build();
             await _container.StartAsync();
             // The container's default user is a limited app account that cannot CREATE/USE the
