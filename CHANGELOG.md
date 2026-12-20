@@ -6,6 +6,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Ignyte.Inquiry.Aspire now uses OpenTelemetry 1.22.0. Applications that rely on baggage flowing between execution contexts should review the new baggage isolation behavior.
+
 ### Fixed
 
 - Numeric concurrency token increment guards now apply across all six providers (SQL Server, PostgreSQL, MySQL, MariaDB, Oracle, and SQLite), preventing unsigned and `sbyte` tokens from wrapping around and preventing wider database columns from advancing past their CLR bounds.

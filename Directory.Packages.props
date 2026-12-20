@@ -21,7 +21,7 @@
     <PackageVersion Include="RepoDb.PostgreSql" Version="1.16.0" />
     <PackageVersion Include="RepoDb.Sqlite.Microsoft" Version="1.16.0" />
     <PackageVersion Include="RepoDb.SqlServer" Version="1.16.1" />
-    <PackageVersion Include="JsonSchema.Net" Version="9.7.1" />
+    <PackageVersion Include="JsonSchema.Net" Version="9.7.3" />
     <PackageVersion Include="Microsoft.CodeAnalysis.CSharp" Version="4.8.0" />
     <PackageVersion Include="Microsoft.Data.SqlClient" Version="8.0.0" />
     <PackageVersion Include="Microsoft.Data.Sqlite" Version="10.0.16" />
@@ -96,14 +96,14 @@
        pulls it in, so the hosting versions stay scoped to the projects that reference them. -->
   <ItemGroup Condition="'$(MSBuildProjectName)' == 'Inquiry.Aspire'">
     <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.16" />
-    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.21.0" />
+    <PackageVersion Include="OpenTelemetry.Extensions.Hosting" Version="1.22.0" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(MSBuildProjectName)' == 'Inquiry.Aspire.Tests'">
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
   </ItemGroup>
 
-  <!-- OpenTelemetry 1.21.0 needs the Microsoft.Extensions 11.0.0 packages only on net11.0. Its net10.0
+  <!-- OpenTelemetry 1.22.0 needs the Microsoft.Extensions 11.0.0 packages only on net11.0. Its net10.0
        dependencies need 10.0.0, so net10.0 keeps the 10.0 versions that the other packages use.
        The Aspire core, the Aspire provider packages and their tests all get OpenTelemetry. -->
   <ItemGroup Condition="$(MSBuildProjectName.StartsWith('Inquiry.Aspire')) and '$(TargetFramework)' == 'net11.0'">
