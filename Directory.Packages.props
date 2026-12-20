@@ -103,7 +103,7 @@
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.16" />
   </ItemGroup>
 
-  <!-- OpenTelemetry 1.21.0 needs the Microsoft.Extensions 11.0.0 packages only on net11.0. Its net10.0
+  <!-- OpenTelemetry 1.22.0 needs the Microsoft.Extensions 11.0.0 packages only on net11.0. Its net10.0
        dependencies need 10.0.0, so net10.0 keeps the 10.0 versions that the other packages use.
        The Aspire core, the Aspire provider packages and their tests all get OpenTelemetry. -->
   <ItemGroup Condition="$(MSBuildProjectName.StartsWith('Inquiry.Aspire')) and '$(TargetFramework)' == 'net11.0'">

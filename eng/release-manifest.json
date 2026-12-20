@@ -39,7 +39,7 @@
         "Microsoft.Extensions.Hosting.Abstractions": "10.0.16",
         "Microsoft.Extensions.Logging": "10.0.16",
         "Microsoft.Extensions.Logging.Abstractions": "10.0.16",
-        "OpenTelemetry.Extensions.Hosting": "1.21.0"
+        "OpenTelemetry.Extensions.Hosting": "1.22.0"
       },
       "libTfms": [
         "net10.0",
