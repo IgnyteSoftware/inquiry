@@ -5,29 +5,6 @@ using Microsoft.Data.SqlClient;
 
 namespace Inquiry.SqlServer.Tests;
 
-[InquiryTable("AcAuthors")]
-public sealed class AcAuthor
-{
-    [InquiryKey(Length = 20)] public string Code { get; set; } = string.Empty;
-    [InquiryRelation(nameof(AcBook.OwnerCode))] public List<AcBook> Owned { get; set; } = new();
-    [InquiryManyToMany(typeof(AcLink), nameof(AcLink.AuthorCode), nameof(AcLink.BookCode))] public List<AcBook> Linked { get; set; } = new();
-}
-
-[InquiryTable("AcBooks")]
-public sealed class AcBook
-{
-    [InquiryKey(Length = 20)] public string Code { get; set; } = string.Empty;
-    [InquiryColumn(Length = 20)] public string OwnerCode { get; set; } = string.Empty;
-    [InquiryRelation(nameof(OwnerCode))] public AcAuthor? Owner { get; set; }
-}
-
-[InquiryTable("AcLinks")]
-public sealed class AcLink
-{
-    [InquiryKey(Length = 20)] public string AuthorCode { get; set; } = string.Empty;
-    [InquiryKey(Length = 20)] public string BookCode { get; set; } = string.Empty;
-}
-
 [InquiryTable("AcRevisions")]
 public sealed class AcRevision
 {
@@ -77,18 +54,6 @@ public sealed class AcReservedParamItem
 }
 #pragma warning restore IDE1006
 
-public partial class AcAuthorStore : InquiryStore<AcAuthor>
-{
-    [InquirySelectAllEager] public partial Task<IReadOnlyList<AcAuthor>> AllAsync(CancellationToken ct = default);
-    [InquirySelectOneByKeyEager] public partial Task<AcAuthor?> GetAsync(string code, CancellationToken ct = default);
-}
-
-public partial class AcBookStore : InquiryStore<AcBook>
-{
-    [InquirySelectAllEager] public partial Task<IReadOnlyList<AcBook>> AllAsync(CancellationToken ct = default);
-    [InquirySelectOneByKeyEager] public partial Task<AcBook?> GetAsync(string code, CancellationToken ct = default);
-}
-
 public partial class AcRevisionStore : InquiryStore<AcRevision>
 {
     [InquiryUpdate] public partial Task<bool> SaveAsync(AcRevision row, CancellationToken ct = default);
@@ -129,9 +94,6 @@ public partial class AcReservedParamItemStore : InquiryStore<AcReservedParamItem
 public sealed class AuditCorrectnessIntegrationTests
 {
     private const string Ddl = """
-        CREATE TABLE [AcAuthors] ([Code] VARCHAR(20) COLLATE Latin1_General_100_CI_AS NOT NULL PRIMARY KEY);
-        CREATE TABLE [AcBooks] ([Code] VARCHAR(20) COLLATE Latin1_General_100_CI_AS NOT NULL PRIMARY KEY, [OwnerCode] VARCHAR(20) COLLATE Latin1_General_100_CI_AS NOT NULL REFERENCES [AcAuthors]([Code]));
-        CREATE TABLE [AcLinks] ([AuthorCode] VARCHAR(20) COLLATE Latin1_General_100_CI_AS NOT NULL REFERENCES [AcAuthors]([Code]), [BookCode] VARCHAR(20) COLLATE Latin1_General_100_CI_AS NOT NULL REFERENCES [AcBooks]([Code]), PRIMARY KEY ([AuthorCode], [BookCode]));
         CREATE TABLE [AcRevisions] ([Id] INT NOT NULL PRIMARY KEY, [Rev] INT NOT NULL, [Title] VARCHAR(30) NOT NULL);
         CREATE TABLE [AcSmallRevisions] ([Id] INT NOT NULL PRIMARY KEY, [Rev] TINYINT NOT NULL, [Title] VARCHAR(30) NOT NULL);
         CREATE TABLE [AcUpsertItems] ([Id] INT IDENTITY(1,1) NOT NULL PRIMARY KEY, [Code] VARCHAR(5) NOT NULL);
@@ -143,34 +105,6 @@ public sealed class AuditCorrectnessIntegrationTests
     private readonly SqlServerContainerFixture _fixture;
 
     public AuditCorrectnessIntegrationTests(SqlServerContainerFixture fixture) => _fixture = fixture;
-
-    [SkippableFact]
-    public async Task EagerLoadMatchesCaseInsensitiveAndTrailingSpaceKeysAcrossDirectAndManyToMany()
-    {
-        Skip.IfNot(_fixture.IsAvailable, _fixture.SkipReason);
-        await using var harness = await SqlServerTestHarness.CreateFromDdlAsync(_fixture.AdminConnectionString, Ddl + """
-            INSERT INTO [AcAuthors] VALUES ('ALICE'), ('BOB');
-            INSERT INTO [AcBooks] VALUES ('RED', 'alice'), ('GOLD', 'ALICE '), ('BLUE', 'BOB');
-            INSERT INTO [AcLinks] VALUES ('alice', 'red'), ('ALICE ', 'GOLD'), ('BOB', 'BLUE');
-            """, "ac_eager");
-
-        var authors = harness.GetRequiredService<AcAuthorStore>();
-        var books = harness.GetRequiredService<AcBookStore>();
-
-        var allAuthors = await authors.AllAsync();
-        var alice = Assert.Single(allAuthors, static a => a.Code == "ALICE");
-        var aliceByKey = await authors.GetAsync("ALICE");
-        Assert.Equal(["GOLD", "RED"], alice.Owned.Select(static b => b.Code).Order());
-        Assert.Equal(["GOLD", "RED"], aliceByKey!.Owned.Select(static b => b.Code).Order());
-        Assert.Equal(["GOLD", "RED"], alice.Linked.Select(static b => b.Code).Order());
-        Assert.Equal(["GOLD", "RED"], aliceByKey.Linked.Select(static b => b.Code).Order());
-
-        var allBooks = await books.AllAsync();
-        Assert.Equal(3, allBooks.Count);
-        Assert.Equal("ALICE", allBooks.Single(static b => b.Code == "RED").Owner?.Code);
-        Assert.Equal("ALICE", allBooks.Single(static b => b.Code == "GOLD").Owner?.Code);
-        Assert.Equal("BOB", allBooks.Single(static b => b.Code == "BLUE").Owner?.Code);
-    }
 
     [SkippableFact]
     public async Task UnsignedAndSignedByteConcurrencyTokensRefuseWrapAndOverflow()

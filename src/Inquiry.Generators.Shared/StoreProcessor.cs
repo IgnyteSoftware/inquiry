@@ -3107,45 +3107,27 @@ internal static class StoreProcessor
                         ? JunctionKeyProjectionContext(sqlBuilder, junctionEntity, junctionParentFk, junctionChildFks)
                         : junctionCtx;
 
-                    var projectParentKey = sqlBuilder.ProjectRelationKey(entity.Keys[0], junctionParentFk);
-                    var projectChildKey = false;
-                    for (var i = 0; i < childEntity.Keys.Count; i++)
-                    {
-                        if (sqlBuilder.ProjectRelationKey(childEntity.Keys[i], junctionChildFks[i]))
-                        {
-                            projectChildKey = true;
-                            break;
-                        }
-                    }
-
-                    var useParentCollation = sqlBuilder.UseParentCollationForByKeyCollection && projectParentKey;
-                    var useChildCollation = sqlBuilder.UseParentCollationForByKeyCollection && projectChildKey;
-
                     AppendSql("_sql_" + relation.PropertyName, sqlBuilder.BuildManyToManySelectByParentSql(
                         childCtx, ToColumnList(childEntity.Columns), junctionCtx,
-                        junctionChildFkColumns, childKeyColumns, junctionParentFkColumn, entity.Keys[0].PropertyName,
-                        ctx, entity.Keys[0].ColumnName, useParentCollation, useChildCollation));
+                        junctionChildFkColumns, childKeyColumns, junctionParentFkColumn, entity.Keys[0].PropertyName));
                     AppendSql("_sql_" + relation.PropertyName + "_All",
                         sqlBuilder.BuildManyToManySelectAllFilteredSql(
                             childCtx, junctionCtx, ctx, childKeyColumns,
-                            junctionChildFkColumns, junctionParentFkColumn, entity.Keys[0].ColumnName,
-                            useParentCollation, useChildCollation));
+                            junctionChildFkColumns, junctionParentFkColumn, entity.Keys[0].ColumnName));
                     AppendSql("_sql_" + relation.PropertyName + "_Junction",
                         sqlBuilder.BuildManyToManyJunctionAllFilteredSql(
                             junctionSelectCtx, ctx, childCtx, junctionParentFkColumn, entity.Keys[0].ColumnName,
-                            junctionChildFkColumns, childKeyColumns, projectParentKey, projectChildKey));
+                            junctionChildFkColumns, childKeyColumns));
                     if (hasIncludeDeletedSelectAllEager)
                     {
                         AppendSql("_sql_" + relation.PropertyName + "_All_IncludeDeleted",
                             sqlBuilder.BuildManyToManySelectAllFilteredSql(
                                 childCtx, junctionCtx, ctxIncludeDeleted, childKeyColumns,
-                                junctionChildFkColumns, junctionParentFkColumn, entity.Keys[0].ColumnName,
-                                useParentCollation, useChildCollation));
+                                junctionChildFkColumns, junctionParentFkColumn, entity.Keys[0].ColumnName));
                         AppendSql("_sql_" + relation.PropertyName + "_Junction_IncludeDeleted",
                             sqlBuilder.BuildManyToManyJunctionAllFilteredSql(
                                 junctionSelectCtx, ctxIncludeDeleted, childCtx, junctionParentFkColumn,
-                                entity.Keys[0].ColumnName, junctionChildFkColumns, childKeyColumns,
-                                projectParentKey, projectChildKey));
+                                entity.Keys[0].ColumnName, junctionChildFkColumns, childKeyColumns));
                     }
                     continue;
                 }
@@ -3155,8 +3137,8 @@ internal static class StoreProcessor
                     : childEntity.Keys[0];
 
                 var parentKeyColumn = relation.IsCollection
-                    ? entity.Keys[0]
-                    : FindRelationColumn(entity, relation.ForeignKeyProperty)!;
+                    ? entity.Keys[0].ColumnName
+                    : FindRelationColumn(entity, relation.ForeignKeyProperty)!.ColumnName;
 
                 AppendSql("_sql_" + relation.PropertyName, relation.IsCollection
                     ? sqlBuilder.BuildSelectAllFilteredSql(childCtx, filterColumn, ctx, parentKeyColumn, collection: true, byKey: true)
@@ -3166,13 +3148,13 @@ internal static class StoreProcessor
                 if (!relation.IsCollection && !relation.IsManyToMany)
                 {
                     AppendSql("_sql_" + relation.PropertyName + "_ByKey",
-                        sqlBuilder.BuildSelectByKeySubquerySql(childCtx, filterColumn.ColumnName, ctx, parentKeyColumn.ColumnName));
+                        sqlBuilder.BuildSelectByKeySubquerySql(childCtx, filterColumn.ColumnName, ctx, parentKeyColumn));
                     if (hasIncludeDeletedSelectOneByKeyEager)
                     {
                         // The subquery reads the foreign key from the parent row. With IncludeDeleted the
                         // parent may be soft-deleted, so the subquery must not filter it out.
                         AppendSql("_sql_" + relation.PropertyName + "_ByKey_IncludeDeleted",
-                            sqlBuilder.BuildSelectByKeySubquerySql(childCtx, filterColumn.ColumnName, ctxIncludeDeleted, parentKeyColumn.ColumnName));
+                            sqlBuilder.BuildSelectByKeySubquerySql(childCtx, filterColumn.ColumnName, ctxIncludeDeleted, parentKeyColumn));
                     }
                 }
                 if (hasIncludeDeletedSelectAllEager)

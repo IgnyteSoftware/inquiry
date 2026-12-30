@@ -27,12 +27,6 @@ internal sealed class SqlServerSqlBuilder : SqlBuilder
 
     public override string DialectName => "SqlServer";
     public override string ProviderId => "sqlserver";
-    protected override bool SupportsBinaryDistinctRelationKey => true;
-
-    protected override string BuildDistinctRelationKeySubquery(SqlBuildContext parentContext, string quotedKey)
-        => "SELECT MIN(" + quotedKey + ") AS " + quotedKey + " FROM " + parentContext.Table
-            + WhereSuffix(AppendWhere(quotedKey + " IS NOT NULL", parentContext.ActiveRowPredicate))
-            + " GROUP BY CAST(" + quotedKey + " AS VARBINARY(MAX))";
     // Measured for #563: scalar parameters beat TVP cleanly through 128 values (TVP wins at 256);
     // OPENJSON already beats padded scalars from 32 values, so JSON IN-list binding keeps 16.
     public override int ScalarInListMaxLength => 128;
