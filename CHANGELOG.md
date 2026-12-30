@@ -6,6 +6,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.0.0-rc.6] - 2026-12-30
+
 ### Changed
 
 - Ignyte.Inquiry.Aspire now uses OpenTelemetry 1.22.0. Applications that rely on baggage flowing between execution contexts should review the new baggage isolation behavior.
@@ -337,7 +339,8 @@ changelog and the immutable-tag ruleset; their artifacts remain on nuget.org.
 
 - The repository moved from a personal account to the [IgnyteSoftware](https://github.com/IgnyteSoftware) organization. Issue, pull-request, and documentation URLs now live under `github.com/IgnyteSoftware/inquiry`; the packages themselves are unaffected.
 
-[Unreleased]: https://github.com/IgnyteSoftware/inquiry/compare/v1.0.0-rc.5...HEAD
+[Unreleased]: https://github.com/IgnyteSoftware/inquiry/compare/v1.0.0-rc.6...HEAD
+[1.0.0-rc.6]: https://github.com/IgnyteSoftware/inquiry/compare/v1.0.0-rc.5...v1.0.0-rc.6
 [1.0.0-rc.5]: https://github.com/IgnyteSoftware/inquiry/compare/v1.0.0-rc.4...v1.0.0-rc.5
 [1.0.0-rc.4]: https://github.com/IgnyteSoftware/inquiry/compare/v1.0.0-rc.3...v1.0.0-rc.4
 [1.0.0-rc.3]: https://github.com/IgnyteSoftware/inquiry/compare/v1.0.0-rc.2...v1.0.0-rc.3
