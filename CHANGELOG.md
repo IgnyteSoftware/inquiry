@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Ignyte.Inquiry.Aspire now uses OpenTelemetry 1.22.0. Applications that rely on baggage flowing between execution contexts should review the new baggage isolation behavior.
-- SQL Server upserts that run inside an existing transaction now always create a savepoint. Before, only an upsert with a generated key and no columns to update did. SQL Server does not allow savepoints in distributed transactions, so an upsert in a transaction that has escalated to MSDTC now fails with error 627. Run these upserts in a local transaction.
+- **Breaking:** SQL Server upserts now create a savepoint in an existing transaction unless they take the insert-only path for a null database-supplied key. Previously, only supplied-key upserts with a database-generated or default key and no columns to update created one. SQL Server rejects savepoints in distributed transactions with error 627. Run affected upserts in a local transaction.
 
 ### Fixed
 
