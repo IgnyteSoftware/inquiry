@@ -41,9 +41,6 @@ public abstract class SqlBuilder
     public abstract string ProviderId { get; }
 
     internal virtual bool PreserveKeyOffset => false;
-    internal virtual bool UseParentCollationForByKeyCollection => false;
-    protected virtual bool SupportsBinaryDistinctRelationKey => false;
-
     internal virtual string VersionIncrementPredicate(IColumn token)
     {
         var maximum = token.TypeClass switch
@@ -493,57 +490,28 @@ public abstract class SqlBuilder
     internal virtual string BuildSelectAllSql(SqlBuildContext context, bool distinct = false)
         => (distinct ? "SELECT DISTINCT " : "SELECT ") + context.SelectColumns + " FROM " + FromTable(context) + WhereSuffix(context.ActiveRowPredicate);
 
-    internal virtual bool ProjectRelationKey(ColumnData column)
-        => SupportsMultiResultBatch && SupportsBinaryDistinctRelationKey && column.TypeClass == DbTypeClass.String && !column.EnumAsString;
-
-    internal bool ProjectRelationKey(ColumnData first, ColumnData second)
-        => ProjectRelationKey(first) && ProjectRelationKey(second);
-
-    protected virtual string BuildDistinctRelationKeySubquery(SqlBuildContext parentContext, string quotedKey)
-        => throw new System.NotSupportedException("This dialect does not implement binary-distinct relation key grouping.");
+    internal virtual bool ProjectRelationKey(ColumnData column) => false;
 
     internal virtual string BuildSelectAllFilteredSql(
         SqlBuildContext childContext,
         ColumnData childFilter,
         SqlBuildContext parentContext,
-        ColumnData parentKeyColumn,
+        string parentKeyColumnName,
         bool collection,
         bool byKey = false)
     {
-        if (byKey && (!UseParentCollationForByKeyCollection || !ProjectRelationKey(parentKeyColumn, childFilter)))
+        if (byKey)
         {
             return BuildSelectByFieldSql(childContext, new[] { childFilter });
         }
 
-        if (!ProjectRelationKey(parentKeyColumn, childFilter))
-        {
-            var childFilterColumnName = childFilter.ColumnName;
-            var subquery = "SELECT " + QuoteIdentifier(parentKeyColumn.ColumnName)
-                + " FROM " + parentContext.Table
-                + WhereSuffix(parentContext.ActiveRowPredicate);
-            var inPredicate = QuoteIdentifier(childFilterColumnName) + " IN (" + subquery + ")";
-            return "SELECT " + childContext.SelectColumns + " FROM " + childContext.Table
-                + " WHERE " + AppendWhere(inPredicate, childContext.ActiveRowPredicate);
-        }
-
-        var key = QuoteIdentifier(parentKeyColumn.ColumnName);
-        var parentKey = "p." + key;
-        var childKey = "c." + QuoteIdentifier(childFilter.ColumnName);
-        var match = collection ? parentKey + " = " + childKey : childKey + " = " + parentKey;
-        var parent = collection
-            ? parentContext.Table
-            : "(" + BuildDistinctRelationKeySubquery(parentContext, key) + ")";
-        var where = childContext.QualifyActiveRowPredicate("c");
-        if (collection)
-        {
-            where = AppendWhere(where, byKey
-                ? parentKey + " = " + ParameterName(childFilter.PropertyName)
-                : parentContext.QualifyActiveRowPredicate("p"));
-        }
-
-        var columns = childContext.Columns.Select(c => "c." + QuoteIdentifier(c.ColumnName));
-        return "SELECT " + string.Join(", ", columns) + (byKey ? string.Empty : ", " + parentKey)
-            + " FROM " + childContext.Table + " c JOIN " + parent + " p ON " + match + WhereSuffix(where);
+        var childFilterColumnName = childFilter.ColumnName;
+        var subquery = "SELECT " + QuoteIdentifier(parentKeyColumnName)
+            + " FROM " + parentContext.Table
+            + WhereSuffix(parentContext.ActiveRowPredicate);
+        var inPredicate = QuoteIdentifier(childFilterColumnName) + " IN (" + subquery + ")";
+        return "SELECT " + childContext.SelectColumns + " FROM " + childContext.Table
+            + " WHERE " + AppendWhere(inPredicate, childContext.ActiveRowPredicate);
     }
 
     internal string BuildSelectByKeySubquerySql(
@@ -572,29 +540,16 @@ public abstract class SqlBuilder
         IReadOnlyList<string> childKeyColumns,
         IReadOnlyList<string> junctionChildForeignKeyColumns,
         string junctionParentForeignKeyColumnName,
-        string parentKeyColumnName,
-        bool useParentCollation = false,
-        bool useChildCollation = false)
+        string parentKeyColumnName)
     {
         EnsurePairedChildKeyColumns(junctionChildForeignKeyColumns, childKeyColumns);
         var j = QuoteIdentifier("__j");
-        var p = QuoteIdentifier("__p");
-        var junctionFrom = junctionContext.Table + " " + j;
+        var parentSubquery = "SELECT " + QuoteIdentifier(parentKeyColumnName)
+            + " FROM " + parentContext.Table
+            + WhereSuffix(parentContext.ActiveRowPredicate);
         var junctionPredicate = junctionContext.QualifyActiveRowPredicate(j);
-        if (useParentCollation)
-        {
-            junctionFrom += " JOIN " + parentContext.Table + " " + p
-                + " ON " + p + "." + QuoteIdentifier(parentKeyColumnName) + " = " + j + "." + QuoteIdentifier(junctionParentForeignKeyColumnName);
-            junctionPredicate = AppendWhere(junctionPredicate, parentContext.QualifyActiveRowPredicate(p));
-        }
-        else
-        {
-            var parentSubquery = "SELECT " + QuoteIdentifier(parentKeyColumnName)
-                + " FROM " + parentContext.Table
-                + WhereSuffix(parentContext.ActiveRowPredicate);
-            junctionPredicate = AppendWhere(junctionPredicate,
-                j + "." + QuoteIdentifier(junctionParentForeignKeyColumnName) + " IN (" + parentSubquery + ")");
-        }
+        junctionPredicate = AppendWhere(junctionPredicate,
+            j + "." + QuoteIdentifier(junctionParentForeignKeyColumnName) + " IN (" + parentSubquery + ")");
 
         if (childKeyColumns.Count > 1)
         {
@@ -603,11 +558,9 @@ public abstract class SqlBuilder
             // SQLite >= 3.15 floor Inquiry does not have. A correlated EXISTS is standard on all six,
             // plans as the same semi-join, and needs no dialect override.
             var childAlias = QuoteIdentifier("__c");
-            var childJoinEquality = useChildCollation
-                ? RenderChildKeyEquality(childAlias, childKeyColumns, j, junctionChildForeignKeyColumns)
-                : RenderChildKeyEquality(j, junctionChildForeignKeyColumns, childAlias, childKeyColumns);
-            var correlated = AppendWhere(junctionPredicate, childJoinEquality);
-            var exists = "EXISTS (SELECT 1 FROM " + junctionFrom
+            var correlated = AppendWhere(junctionPredicate,
+                RenderChildKeyEquality(j, junctionChildForeignKeyColumns, childAlias, childKeyColumns));
+            var exists = "EXISTS (SELECT 1 FROM " + junctionContext.Table + " " + j
                 + " WHERE " + correlated + ")";
 
             // The outer child takes an alias so the correlation qualifier is a bare "__c" rather than a
@@ -623,7 +576,7 @@ public abstract class SqlBuilder
         // child primary key. Kept verbatim rather than folded into the EXISTS form above — the shapes
         // plan the same, and this is the path every existing generated store already pins.
         var junctionKeySubquery = "SELECT " + j + "." + QuoteIdentifier(junctionChildForeignKeyColumns[0])
-            + " FROM " + junctionFrom
+            + " FROM " + junctionContext.Table + " " + j
             + WhereSuffix(junctionPredicate);
         var childKeyPredicate = QuoteIdentifier(childKeyColumns[0]) + " IN (" + junctionKeySubquery + ")";
 
@@ -638,76 +591,9 @@ public abstract class SqlBuilder
         string junctionParentForeignKeyColumnName,
         string parentKeyColumnName,
         IReadOnlyList<string> junctionChildForeignKeyColumns,
-        IReadOnlyList<string> childKeyColumns,
-        bool projectParentKey = false,
-        bool projectChildKey = false)
+        IReadOnlyList<string> childKeyColumns)
     {
         EnsurePairedChildKeyColumns(junctionChildForeignKeyColumns, childKeyColumns);
-
-        if (projectParentKey || projectChildKey)
-        {
-            var jAlias = QuoteIdentifier("__j");
-            var pAlias = QuoteIdentifier("__p");
-            var cAlias = QuoteIdentifier("__c");
-
-            var selectCols = new System.Collections.Generic.List<string>(1 + childKeyColumns.Count)
-            {
-                projectParentKey
-                    ? pAlias + "." + QuoteIdentifier(parentKeyColumnName)
-                    : jAlias + "." + QuoteIdentifier(junctionParentForeignKeyColumnName),
-            };
-            for (var i = 0; i < childKeyColumns.Count; i++)
-            {
-                selectCols.Add(projectChildKey
-                    ? cAlias + "." + QuoteIdentifier(childKeyColumns[i])
-                    : jAlias + "." + QuoteIdentifier(junctionChildForeignKeyColumns[i]));
-            }
-
-            var from = junctionContext.Table + " " + jAlias;
-            var projectedWhere = junctionContext.QualifyActiveRowPredicate(jAlias);
-
-            if (projectParentKey)
-            {
-                from += " JOIN " + parentContext.Table + " " + pAlias
-                    + " ON " + pAlias + "." + QuoteIdentifier(parentKeyColumnName) + " = " + jAlias + "." + QuoteIdentifier(junctionParentForeignKeyColumnName);
-                projectedWhere = AppendWhere(projectedWhere, parentContext.QualifyActiveRowPredicate(pAlias));
-            }
-            else
-            {
-                var pSub = "SELECT " + QuoteIdentifier(parentKeyColumnName)
-                    + " FROM " + parentContext.Table
-                    + WhereSuffix(parentContext.ActiveRowPredicate);
-                projectedWhere = AppendWhere(projectedWhere,
-                    jAlias + "." + QuoteIdentifier(junctionParentForeignKeyColumnName) + " IN (" + pSub + ")");
-            }
-
-            if (projectChildKey)
-            {
-                from += " JOIN " + childContext.Table + " " + cAlias
-                    + " ON " + RenderChildKeyEquality(cAlias, childKeyColumns, jAlias, junctionChildForeignKeyColumns);
-                projectedWhere = AppendWhere(projectedWhere, childContext.QualifyActiveRowPredicate(cAlias));
-            }
-            else if (childKeyColumns.Count > 1)
-            {
-                var childExists = "EXISTS (SELECT 1 FROM " + childContext.Table + " " + cAlias
-                    + " WHERE " + AppendWhere(
-                        childContext.QualifyActiveRowPredicate(cAlias),
-                        RenderChildKeyEquality(jAlias, junctionChildForeignKeyColumns, cAlias, childKeyColumns))
-                    + ")";
-                projectedWhere = AppendWhere(projectedWhere, childExists);
-            }
-            else
-            {
-                var cSub = "SELECT " + QuoteIdentifier(childKeyColumns[0])
-                    + " FROM " + childContext.Table
-                    + WhereSuffix(childContext.ActiveRowPredicate);
-                projectedWhere = AppendWhere(projectedWhere,
-                    jAlias + "." + QuoteIdentifier(junctionChildForeignKeyColumns[0]) + " IN (" + cSub + ")");
-            }
-
-            return "SELECT " + string.Join(", ", selectCols) + " FROM " + from + WhereSuffix(projectedWhere);
-        }
-
         var parentSubquery = "SELECT " + QuoteIdentifier(parentKeyColumnName)
             + " FROM " + parentContext.Table
             + WhereSuffix(parentContext.ActiveRowPredicate);
@@ -750,17 +636,17 @@ public abstract class SqlBuilder
     /// exactly the scalar equality it replaces, which is what keeps the generated JOIN unchanged.
     /// </summary>
     private string RenderChildKeyEquality(
-        string leftQualifier,
-        IReadOnlyList<string> leftColumns,
-        string rightQualifier,
-        IReadOnlyList<string> rightColumns)
+        string junctionQualifier,
+        IReadOnlyList<string> junctionChildForeignKeyColumns,
+        string childQualifier,
+        IReadOnlyList<string> childKeyColumns)
     {
-        EnsurePairedChildKeyColumns(leftColumns, rightColumns);
-        var terms = new string[rightColumns.Count];
+        EnsurePairedChildKeyColumns(junctionChildForeignKeyColumns, childKeyColumns);
+        var terms = new string[childKeyColumns.Count];
         for (var i = 0; i < terms.Length; i++)
         {
-            terms[i] = leftQualifier + "." + QuoteIdentifier(leftColumns[i])
-                + " = " + rightQualifier + "." + QuoteIdentifier(rightColumns[i]);
+            terms[i] = junctionQualifier + "." + QuoteIdentifier(junctionChildForeignKeyColumns[i])
+                + " = " + childQualifier + "." + QuoteIdentifier(childKeyColumns[i]);
         }
 
         return string.Join(" AND ", terms);
@@ -840,16 +726,11 @@ public abstract class SqlBuilder
         IReadOnlyList<string> junctionChildForeignKeyColumns,
         IReadOnlyList<string> childKeyColumns,
         string junctionParentForeignKeyColumn,
-        string parentParameterName,
-        SqlBuildContext? parentContext = null,
-        string? parentKeyColumnName = null,
-        bool useParentCollation = false,
-        bool useChildCollation = false)
+        string parentParameterName)
         => BuildManyToManySelectByParentSqlCore(
             childContext, childColumns, junctionContext.Table,
             junctionContext.QualifyActiveRowPredicate(QuoteIdentifier("__j")),
-            junctionChildForeignKeyColumns, childKeyColumns, junctionParentForeignKeyColumn, parentParameterName,
-            parentContext, parentKeyColumnName, useParentCollation, useChildCollation);
+            junctionChildForeignKeyColumns, childKeyColumns, junctionParentForeignKeyColumn, parentParameterName);
 
     private string BuildManyToManySelectByParentSqlCore(
         SqlBuildContext childContext,
@@ -859,11 +740,7 @@ public abstract class SqlBuilder
         IReadOnlyList<string> junctionChildForeignKeyColumns,
         IReadOnlyList<string> childKeyColumns,
         string junctionParentForeignKeyColumn,
-        string parentParameterName,
-        SqlBuildContext? parentContext = null,
-        string? parentKeyColumnName = null,
-        bool useParentCollation = false,
-        bool useChildCollation = false)
+        string parentParameterName)
     {
         var j = QuoteIdentifier("__j");
         var childCols = new System.Text.StringBuilder();
@@ -877,33 +754,13 @@ public abstract class SqlBuilder
             childCols.Append(childContext.Table).Append('.').Append(QuoteIdentifier(childColumns[i].ColumnName));
         }
 
-        var childOn = useChildCollation
-            ? RenderChildKeyEquality(childContext.Table, childKeyColumns, j, junctionChildForeignKeyColumns)
-            : RenderChildKeyEquality(j, junctionChildForeignKeyColumns, childContext.Table, childKeyColumns);
-
-        string parentJoin;
-        string where;
-        if (useParentCollation && parentContext is not null && parentKeyColumnName is not null)
-        {
-            var p = QuoteIdentifier("__p");
-            var quotedParentKey = p + "." + QuoteIdentifier(parentKeyColumnName);
-            parentJoin = " INNER JOIN " + parentContext.Table + " " + p
-                + " ON " + quotedParentKey + " = " + j + "." + QuoteIdentifier(junctionParentForeignKeyColumn);
-            where = quotedParentKey + " = " + ParameterName(parentParameterName);
-        }
-        else
-        {
-            parentJoin = string.Empty;
-            where = j + "." + QuoteIdentifier(junctionParentForeignKeyColumn) + " = " + ParameterName(parentParameterName);
-        }
-
+        var where = j + "." + QuoteIdentifier(junctionParentForeignKeyColumn) + " = " + ParameterName(parentParameterName);
         where = AppendWhere(where, junctionActiveRowPredicate);
         where = AppendWhere(where, childContext.QualifiedActiveRowPredicate);
         return "SELECT " + childCols.ToString()
             + " FROM " + childContext.Table
             + " INNER JOIN " + junctionTable + " " + j
-            + " ON " + childOn
-            + parentJoin
+            + " ON " + RenderChildKeyEquality(j, junctionChildForeignKeyColumns, childContext.Table, childKeyColumns)
             + " WHERE " + where;
     }
 
