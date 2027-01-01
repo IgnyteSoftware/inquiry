@@ -111,12 +111,11 @@
       },
       "MySqlConnector": {
         "type": "Direct",
-        "requested": "[3.0.0, )",
-        "resolved": "3.0.0",
-        "contentHash": "ioYpdWl4xa9iVNsnWzIsYUuSr5MJ3KRZJ69QvzQdfDd1ax6s6GDXs65gCTt/eY/fzG4IiYxCgiu5urWUfk3AwQ==",
+        "requested": "[3.1.1, )",
+        "resolved": "3.1.1",
+        "contentHash": "gHebAKYctQGKjgHybSQIuHqVVNy+hsq3zypKG6z2ziASI8xx9NQqzCcopQmLensaXlTImyA3SC1aZOBfYrQyXA==",
         "dependencies": {
-          "Microsoft.Extensions.DependencyInjection.Abstractions": "10.0.15",
-          "Microsoft.Extensions.Logging.Abstractions": "10.0.15"
+          "Microsoft.Extensions.Logging.Abstractions": "10.0.16"
         }
       },
       "Pomelo.EntityFrameworkCore.MySql": {
@@ -646,7 +645,7 @@
           "Ignyte.Inquiry": "[1.0.0, )",
           "Microsoft.Extensions.Configuration.Abstractions": "[10.0.16, )",
           "Microsoft.Extensions.DependencyInjection.Abstractions": "[10.0.16, )",
-          "MySqlConnector": "[3.0.0, )"
+          "MySqlConnector": "[3.1.1, )"
         }
       },
       "Microsoft.Build.Tasks.Core": {
@@ -922,9 +921,9 @@
       },
       "MySqlConnector": {
         "type": "Direct",
-        "requested": "[3.0.0, )",
-        "resolved": "3.0.0",
-        "contentHash": "ioYpdWl4xa9iVNsnWzIsYUuSr5MJ3KRZJ69QvzQdfDd1ax6s6GDXs65gCTt/eY/fzG4IiYxCgiu5urWUfk3AwQ=="
+        "requested": "[3.1.1, )",
+        "resolved": "3.1.1",
+        "contentHash": "gHebAKYctQGKjgHybSQIuHqVVNy+hsq3zypKG6z2ziASI8xx9NQqzCcopQmLensaXlTImyA3SC1aZOBfYrQyXA=="
       },
       "Pomelo.EntityFrameworkCore.MySql": {
         "type": "Direct",
@@ -1370,7 +1369,7 @@
         "type": "Project",
         "dependencies": {
           "Ignyte.Inquiry": "[1.0.0, )",
-          "MySqlConnector": "[3.0.0, )"
+          "MySqlConnector": "[3.1.1, )"
         }
       },
       "Microsoft.Build.Tasks.Core": {
